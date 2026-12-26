@@ -118,6 +118,7 @@ If a limit on connections or handshakes was hit, the server closes the connectio
 | 3 to 6 | | [cross-save](#cross-save) |
 | 7 news | | see [News](#news) |
 | | version | |
+| | version, platform | |
 | 8 sign in and get a key | name, password, version, platform, device | account number, name, ticket, device key (32 bytes), newest version |
 | 9 give a key back | device key | |
 | 10 where | version | see [Where the services are](#where-the-services-are) |
@@ -167,11 +168,17 @@ send an **empty name** and the **32 bytes of the key** as the password. The repl
 
 ### Versions
 
-A game that sends its version (`1.4.2`, up to four numbers, at most 32 characters; a suffix such as `-dev` is
-ignored) and platform (text for the server's log, at most 32 characters) takes part in the version check:
+A game that sends its version (`1.4.2`, up to four numbers, at most 32 characters; a suffix such as `-dev` or
+`+1a2b3c4d` is ignored, but the log shows it) and platform (text for the server's log, at most 32 characters) takes part in the version check:
 
 - older than the server's minimum for the title: status 10 with the versions, so the game can say so;
 - older than the newest release: OK, with that release in the last field, so the game can mention it.
+
+A title may want its newest release only. Then a new release becomes the minimum some time after it came out (usually an
+hour); the [news](#news) say how long that is. Whoever is signed in by then stays so: the chat connection, the rooms
+and games it is in and everything between their players go on. It comes into no other staging room
+([465](#rooms)), and its games leave the list. An administrator may let older versions play again, or the release may
+be taken back: always go by the last answer.
 
 A game that sends none counts as version 0 and, when there is a minimum, gets status 6. New clients should always
 send it.
@@ -183,7 +190,17 @@ A short line for the menus: at most 200 characters, UTF-8, on one line. The repl
 ```
 without a version:  0 | the text
 with a version:     0 | field: seconds until the server restarts, or empty | the text
+with a platform:    0 | field: WORD=VALUE, separated by spaces, or empty | the text
 ```
+
+| Word | |
+|---|---|
+| `restart` | seconds until the server restarts |
+| `newest` | a newer release than the game's |
+| `update` | seconds until the game is refused for its version; 0: it is. Without this word the game may go on as it is |
+
+Skip words you do not know. A server from before this form answers status 1: ask again without the platform. For a game
+that asks in the second form, the sentence about the newer release stands at the start of the text, in English.
 
 An empty text means that there is nothing to show. While players are online, the server announces its own updates
 this way; 0 seconds means any moment now. Asking once a minute while a menu is open is enough.
@@ -333,12 +350,14 @@ client's with `A` as the challenge, the server's with `B`.
 > NICK NAME
 < :s 001 NAME :Welcome
 < :s 433 * :Nickname in use                and the connection closes
+< :s 465 * NEWEST OLDEST :Update required  to a guest: the newest version and the oldest allowed; the connection closes
 < :s 434 * :Signed in again on this device sent to an older connection with the same device key when a new one takes its
                                            name; then it closes. Do not sign in again by yourself after this line
 ```
 
 Where a title allows guests, a client may skip `LOGIN` and take a name made of the title's guest prefix and 1 to 10
-digits. The character before the name in `:NAME@TITLE` is skipped, whatever it is.
+digits. It sends its version before `NICK`, for the [version check](#versions): `VERSION 1.4.2`, a line without an
+answer. A guest that sends none counts as version 0. The character before the name in `:NAME@TITLE` is skipped, whatever it is.
 
 Before `NICK` is answered the connection may be silent for 60 seconds, afterwards for 600. Any line counts: a client
 that only listens can send `PING`, which has no answer. A connection whose computer does not answer at all, not even
@@ -358,6 +377,7 @@ last. In a staging room the member who has been there longest is the **host**; w
 < :s 366 NAME ROOM :End
 < :s 471 NAME ROOM :Room full              instead: no place, or too many rooms
 < :s 475 NAME ROOM :Incorrect room password
+< :s 465 NAME NEWEST OLDEST :Update required           the game's version is too old by now; the connection stays
 ```
 
 The password of the member who opens a staging room becomes the room's. It has at most 30 characters and no spaces.

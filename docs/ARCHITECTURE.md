@@ -48,6 +48,9 @@ underscores).
 | `latest` | from `releases` | the newest version, to tell players of an update |
 | `releases` | none | the game's own release list (GitHub's API form); the updater reads it for `latest` |
 | `latest_file` | next to `[update] latest_file` | where the updater leaves the newest version for the server |
+| `release_file` | any | a file that a release must have to count, for lists that also hold other things |
+| `newest_only` | 0 | 1: only the newest release may play, `update_minutes` after the updater first saw it. The two Full Spectrum Warrior titles have 1 |
+| `update_minutes` | 60 | the time that players have for the update. A `minimum` counts all the same, and at once |
 | `outdated_news` | an English sentence | the news for builds that send no version while a `minimum` is set |
 | `cloud_bytes` | `[limits] cloud_bytes` | the largest cross-save of this title |
 | `boards` and `board_...` | none | [leaderboards](#leaderboards) |
@@ -63,7 +66,7 @@ A game that needs more than settings gets a file in `crates/server/src/titles` w
 
 | Method | For |
 |---|---|
-| `defaults(name)` | what the configuration need not say: label, services, players, guest prefix, minimum, releases |
+| `defaults(name)` | what the configuration need not say: label, services, players, guest prefix, minimum, releases, `newest_only` |
 | `lists(info)` | whether a host's report belongs on the list |
 | `room(rest)` | which staging room names the game uses |
 | `operations(op)`, `operation(call)` | requests of its own on the account channel, numbers 128 to 255, with or without a signed-in account |
@@ -225,6 +228,7 @@ Everything a game can see is the same. These things are different on purpose:
 | A restart for an update | announced 15 minutes ahead | waits up to six hours for games over the relay first |
 | Relay requests with flags, and packets that are longer than they need be | thrown away | the unknown part is ignored |
 | Where the services are | cannot be asked | operation 10 |
+| Older versions of a game | play until somebody raises `minimum` | can be refused an hour after a release (`newest_only`); the news and the chat's line 465 tell them |
 | A former name | free at once | its owner's for 90 days (`name_reserved_days`), also to sign in with |
 | Another spelling of the own name (capitals, small letters) | waits 30 days like a new name | at any time |
 | Staying signed in | not possible | device keys (operations 8 and 9), listed on the website |

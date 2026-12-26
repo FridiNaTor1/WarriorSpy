@@ -8,6 +8,7 @@ use crate::core::clock;
 use crate::core::limits::{Bucket, Limits};
 use crate::core::metrics::Metrics;
 use crate::core::store::DeviceId;
+use crate::core::versions::Version;
 use crate::lock;
 use crate::titles::Title;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -131,6 +132,7 @@ struct Player {
     nick: String,
     /// 0 for a guest.
     account: i64,
+    version: Option<Version>,
     out: Outbox,
     /// In the order of joining.
     rooms: Vec<String>,
@@ -143,6 +145,11 @@ struct Player {
 }
 
 impl Player {
+    /// Whether the title takes the game's version no more. Nobody else can come into its room then.
+    fn refused(&self) -> bool {
+        self.version.is_some_and(|version| version < self.title.gate.needed(clock::unix()))
+    }
+
     fn staging(&self) -> Option<&str> {
         let lobby = self.title.lobby();
         self.rooms.iter().find(|room| **room != lobby).map(String::as_str)
@@ -389,7 +396,15 @@ impl Hub {
     }
 
     /// Gives a connection its name; false when another player of the title has it.
-    pub fn enter(&self, id: ConnectionId, title: &Arc<Title>, nick: &str, account: i64, out: Outbox) -> bool {
+    pub fn enter(
+        &self,
+        id: ConnectionId,
+        title: &Arc<Title>,
+        nick: &str,
+        account: i64,
+        version: Option<Version>,
+        out: Outbox,
+    ) -> bool {
         let mut state = lock(&self.state);
         if !state.names.insert((title.name.clone(), nick.to_lowercase())) {
             return false;
@@ -398,6 +413,7 @@ impl Hub {
             title: Arc::clone(title),
             nick: nick.into(),
             account,
+            version,
             out,
             rooms: Vec::new(),
             visible: true,
@@ -488,6 +504,19 @@ impl Hub {
     pub fn name_in(&self, title: &str, account: i64) -> Option<String> {
         let state = lock(&self.state);
         state.presence(account, title).filter(|player| player.visible).map(|player| player.nick.clone())
+    }
+
+    /// The hosts of a title's staging rooms whose games are too old by now, as their reports name them.
+    pub fn refused_hosts(&self, title: &Title) -> HashSet<Vec<u8>> {
+        let needed = title.gate.needed(clock::unix());
+        if needed == Version::default() {
+            return HashSet::new();
+        }
+        let state = lock(&self.state);
+        let refused = |player: &&Player| {
+            player.title.name == title.name && player.version.is_some_and(|version| version < needed)
+        };
+        state.players.values().filter(refused).map(|player| player.nick.clone().into_bytes()).collect()
     }
 
     pub fn has_room(&self, room: &str) -> bool {
@@ -737,7 +766,13 @@ impl Hub {
         let activity = player.activity();
         let room = player.staging().and_then(|room| state.rooms.get(room));
         let open = room.is_some_and(|room| room.password.is_none() && room.members.len() < player.title.players);
-        Seen { online: true, voice: player.voice, activity, crc: player.crc, joinable: activity == 2 && open }
+        Seen {
+            online: true,
+            voice: player.voice,
+            activity,
+            crc: player.crc,
+            joinable: activity == 2 && open && !player.refused(),
+        }
     }
 
     /// Whether an invite of `friend` into `room` can still be used in `title`.
@@ -805,7 +840,7 @@ pub mod tests {
         let title = Titles::read(&ini).unwrap().get(title.as_bytes()).unwrap().clone();
         let (id, out) = (hub.connect(), Outbox::new(ChatStream::new(b"0123456789abcdef", b"KEY"), Arc::default()));
         hub.sign_in(id, account, None, out.clone());
-        assert!(hub.enter(id, &title, nick, account, out));
+        assert!(hub.enter(id, &title, nick, account, None, out));
         id
     }
 

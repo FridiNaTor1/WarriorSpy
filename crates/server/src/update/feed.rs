@@ -10,6 +10,12 @@ use std::time::Duration;
 
 /// Downloads at most `limit` bytes.
 pub fn fetch(url: &str, limit: usize, seconds: u64) -> Result<Vec<u8>> {
+    let changed = fetch_changed(url, limit, seconds, "")?;
+    Ok(changed.map(|(data, _)| data).unwrap_or_default())
+}
+
+/// The same with the answer's ETag; `None` while the server says that `etag` still counts.
+pub fn fetch_changed(url: &str, limit: usize, seconds: u64, etag: &str) -> Result<Option<(Vec<u8>, String)>> {
     let failed = |why: String| Error::Io(std::io::Error::other(format!("{url}: {why}")));
     let agent = ureq::Agent::new_with_config(
         ureq::Agent::config_builder()
@@ -17,14 +23,21 @@ pub fn fetch(url: &str, limit: usize, seconds: u64) -> Result<Vec<u8>> {
             .user_agent("WarriorSpy-updater")
             .build(),
     );
-    let reply = agent.get(url).header("Accept", "application/vnd.github+json").call();
+    let mut request = agent.get(url).header("Accept", "application/vnd.github+json");
+    if !etag.is_empty() {
+        request = request.header("If-None-Match", etag);
+    }
+    let reply = request.call().map_err(|error| failed(error.to_string()))?;
+    if !etag.is_empty() && reply.status().as_u16() == 304 {
+        return Ok(None);
+    }
+    let etag = reply.headers().get("ETag").and_then(|etag| etag.to_str().ok()).unwrap_or_default().to_owned();
     let mut data = Vec::new();
-    let body = reply.map_err(|error| failed(error.to_string()))?.into_body().into_reader();
-    body.take(limit as u64 + 1).read_to_end(&mut data)?;
+    reply.into_body().into_reader().take(limit as u64 + 1).read_to_end(&mut data)?;
     if data.len() > limit {
         return Err(failed(format!("larger than {limit} bytes")));
     }
-    Ok(data)
+    Ok(Some((data, etag)))
 }
 
 /// A release with a server archive.
@@ -50,36 +63,45 @@ impl ServerRelease {
     }
 }
 
-/// The newest release and the newest one with a server archive.
-#[derive(Debug, Default)]
-pub struct Newest {
-    pub release: Option<Version>,
-    pub server: Option<ServerRelease>,
+/// A release that is out: no draft and no prerelease.
+#[derive(Debug)]
+pub struct Entry {
+    pub version: Version,
+    /// Names and addresses of the files that are there completely.
+    pub files: Vec<(String, String)>,
 }
 
-pub fn parse(data: &[u8]) -> Result<Newest> {
+pub fn releases(data: &[u8]) -> Result<Vec<Entry>> {
     let value: Value = serde_json::from_slice(data).map_err(|_| Error::Damaged("the release list is not JSON"))?;
     let entries = match value {
         Value::Array(entries) => entries,
         one @ Value::Object(_) => vec![one], // .../releases/latest
         _ => return Err(Error::Damaged("the release list is not a list")),
     };
-    let mut newest = Newest::default();
-    let mut best = None;
-    for entry in &entries {
+    let tag = |entry: &Value| entry.get("tag_name").and_then(Value::as_str).map(str::to_owned);
+    if !entries.iter().all(|entry| tag(entry).is_some()) {
+        return Err(Error::Damaged("the release list holds something else"));
+    }
+    let out = |entry: &Value| {
         let is = |name: &str| entry.get(name).and_then(Value::as_bool).unwrap_or(false);
-        let tag = entry.get("tag_name").and_then(Value::as_str).unwrap_or_default();
-        let Some(version) = Version::parse(tag).filter(|_| !is("draft") && !is("prerelease")) else { continue };
-        newest.release = newest.release.max(Some(version));
-        let assets: Vec<(&str, &str)> = entry
-            .get("assets")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(|asset| Some((asset.get("name")?.as_str()?, asset.get("browser_download_url")?.as_str()?)))
-            .collect();
-        let link = |name: &str| assets.iter().find(|(known, _)| *known == name).map(|(_, url)| (*url).to_owned());
-        for (name, url) in &assets {
+        let version = Version::parse(&tag(entry)?).filter(|_| !is("draft") && !is("prerelease"))?;
+        let assets = entry.get("assets").and_then(Value::as_array).into_iter().flatten();
+        let file = |asset: &Value| {
+            let text = |name: &str| asset.get(name).and_then(Value::as_str).map(str::to_owned);
+            let complete = text("state").is_none_or(|state| state == "uploaded");
+            complete.then_some((text("name")?, text("browser_download_url")?))
+        };
+        Some(Entry { version, files: assets.filter_map(file).collect() })
+    };
+    Ok(entries.iter().filter_map(out).collect())
+}
+
+/// The newest release with a signed server archive.
+pub fn server_release(data: &[u8]) -> Result<Option<ServerRelease>> {
+    let mut newest: Option<(Version, ServerRelease)> = None;
+    for Entry { version, files } in releases(data)? {
+        let link = |name: &str| files.iter().find(|(known, _)| known == name).map(|(_, url)| url.clone());
+        for (name, url) in &files {
             let Some(text) = archive_version(name).filter(|text| Version::parse(text) == Some(version)) else {
                 continue;
             };
@@ -87,14 +109,13 @@ pub fn parse(data: &[u8]) -> Result<Newest> {
             else {
                 continue;
             };
-            if best.is_none_or(|best| version > best) {
-                best = Some(version);
-                let (version, name, url) = (text.to_owned(), (*name).to_owned(), (*url).to_owned());
-                newest.server = Some(ServerRelease { version, name, url, sha256, signature });
+            if newest.as_ref().is_none_or(|(best, _)| version > *best) {
+                let (name, url) = (name.clone(), url.clone());
+                newest = Some((version, ServerRelease { version: text.to_owned(), name, url, sha256, signature }));
             }
         }
     }
-    Ok(newest)
+    Ok(newest.map(|(_, release)| release))
 }
 
 #[cfg(test)]
@@ -130,17 +151,25 @@ mod tests {
             entry("nightly", &refs(&all("9.0.0")), json!({})),
             entry("v1.3.1", &refs(&all("9.0.0")), json!({})), // another version's archive
         ]);
-        let newest = parse(feed.to_string().as_bytes()).unwrap();
-        assert_eq!(newest.release, Version::parse("1.3.1"));
-        let server = newest.server.unwrap();
+        let feed = feed.to_string();
+        let versions: Vec<String> =
+            releases(feed.as_bytes()).unwrap().iter().map(|entry| entry.version.to_string()).collect();
+        assert_eq!(versions, ["1.1.0", "1.3.0", "1.2.0", "1.3.1"]);
+        let server = server_release(feed.as_bytes()).unwrap().unwrap();
         assert_eq!(
             (server.version.as_str(), server.url.as_str()),
             ("1.2.0", "http://x/warriorspy-server-1.2.0.tar.gz")
         );
         assert_eq!(ServerRelease::from_json(&server.to_json()), Some(server));
-        assert!(parse(b"[]").unwrap().release.is_none());
-        assert!(parse(b"nonsense").is_err());
-        let one = entry("0.9", &[], json!({}));
-        assert_eq!(parse(one.to_string().as_bytes()).unwrap().release, Version::parse("0.9"));
+        assert!(releases(b"[]").unwrap().is_empty());
+        for nonsense in ["nonsense", "7", r#"{"message": "Not Found"}"#, "[1]"] {
+            assert!(releases(nonsense.as_bytes()).is_err(), "{nonsense}");
+        }
+        let mut one = entry("0.9", &["whole", "half"], json!({}));
+        one["assets"][0]["state"] = "uploaded".into();
+        one["assets"][1]["state"] = "starter".into();
+        let one = releases(one.to_string().as_bytes()).unwrap();
+        assert_eq!((one.len(), one[0].version), (1, Version::parse("0.9").unwrap()));
+        assert_eq!(one[0].files, [("whole".to_owned(), "http://x/whole".to_owned())]);
     }
 }

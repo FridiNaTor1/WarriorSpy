@@ -182,7 +182,7 @@ $W news --set       # reads a new one; an empty line hides it
 
 `--title NAME` is for the accounts or the news of another title than the website's. The running server sees each change
 at once. Administrators find the **panel** on the website, at `/admin`: the news with a preview, the server's numbers
-and the newest log lines, and the accounts (search, sign out everywhere, disable, rename, make administrator).
+and the newest log lines, the games' [versions](#game-versions), and the accounts (search, sign out everywhere, disable, rename, make administrator).
 `/admin/boards` has the leaderboards: how much room they take, results that two machines report differently and whose (each can be
 removed or marked as fine, also all that only one account's machine contradicts), and
 contents that games play and `board_contents` does not list. Look there after each release of a game: results of a
@@ -193,11 +193,11 @@ Not Found" for that address.
 
 ## Updates
 
-`warriorspy-update.timer` runs `warriorspy update` as root every ten minutes. At most once an hour it reads the release
-lists, then:
+`warriorspy-update.timer` runs `warriorspy update` as root every ten minutes:
 
-1. It writes down each title's newest game version, for the "newer version available" notice.
-2. If this repository has a newer server release, it downloads the archive and checks the SHA-256 and the Ed25519
+1. It looks at the titles' release lists (asking only whether they changed) and writes down each title's releases and
+   when it first saw them. The server notices by itself. [Game versions](#game-versions) says what it does with them.
+2. At most once an hour it reads the server's own list. If this repository has a newer server release, it downloads the archive and checks the SHA-256 and the Ed25519
    signature with the keys built into the installed program. Anything else is refused and logged.
 3. If nobody is online, it goes on at once. If games run over the relay, it waits for them,
    because the restart ends them: new ones may begin for two more hours, then none, and after six hours it waits no
@@ -210,11 +210,11 @@ lists, then:
 | `[update]` | Default | |
 |---|---|---|
 | `self_update` | 1 | 0: install nothing (the lists are still read) |
-| `check` | 1 | 0: do not read the lists either |
+| `check` | 1 | 0: do not read the lists either: no notice of new games, and `newest_only` refuses nobody new |
 | `restart_minutes`, `grace_minutes` | 15, 5 | the countdown, and the longest wait for missions after it |
 | `relay_wait_hours` | 6 | the longest wait for games over the relay; 0: none |
 | `relay_new_hours` | 2 | how long new ones may begin during that wait |
-| `interval` | 60 | minutes between two looks at the lists, also while a restart waits: a newer release goes first |
+| `interval` | 60 | minutes between two looks at the server's list, also while a restart waits: a newer release goes first |
 | `feed` | this repository's releases | another list in the form of GitHub's API |
 | `release_keys` | the built-in ones | public keys to trust *instead* |
 | `status_file`, `latest_file`, `restart_file` | in `/var/lib/warriorspy` | how the server and the updater talk |
@@ -241,6 +241,22 @@ journalctl -fu warriorspy-planned
 ```
 
 `systemctl restart warriorspy` does it at once.
+
+### Game versions
+
+With `newest_only=1` (the default for the two Full Spectrum Warrior titles) only the newest release of a game plays
+here. When the updater sees a new one, older games read in their menus that it is out and how long they may still go on
+without it: `update_minutes`, 60. After that they cannot sign in, and those who are signed in can open or join no other
+game. Nobody is thrown out: games that run, or were already being prepared, go on to their end.
+
+- A release counts when it is in the title's list, is no draft and no prerelease, and has the file the title names
+  (`FSWLauncher-update.json`): one whose files are still being uploaded does not.
+- The hour begins when this server first sees the release, and is remembered over restarts.
+- A release that is taken back (deleted, or made a draft or prerelease) is demanded no more after ten minutes at most.
+- When GitHub cannot be reached or answers nonsense, everything stays as it was.
+- **When a release turns out bad**, press "Let older versions play" at the title under "Game versions" in the admin
+  panel. It counts at once and until you change it back, also after a restart. `[title:NAME] minimum=` still counts.
+- `latest=` set by hand is only announced; nobody is refused because of it.
 
 ### Making a release
 
@@ -300,12 +316,12 @@ Times in the log are UTC. Accounts appear by number. What the lines mean:
 | Line | |
 |---|---|
 | `account key ...`, `listening on ...`, `stopped` | start and stop |
-| `game versions: minimum ..., newest release ...` | the version check, for each title |
+| `game versions: minimum ..., newest release ..., older ones refused from ...` | the version check, for each title: at the start and when something changes |
 | `status: N connections, N online, ...` | every ten minutes |
 | `account N created from ADDRESS` | a new account |
 | `account N signed in on the website ...`, `... renamed ...`, `... password changed ...` | on the website |
 | `account N password verifier upgraded to ...` | stored in a newer form at a sign-in |
-| `sign-in refused for game version ...` | the version check |
+| `sign-in`, `guest`, `room refused for game version ...` | the version check |
 | `account N cross-save uploaded`, `downloaded`, `deleted`, `refused` | cross-save |
 | `account N result on board ...`, `account N result of ... refused: ...` | leaderboards, with what cannot be |
 | `account N result of ... not counted: board B, content C` | the configuration does not list that board or content |

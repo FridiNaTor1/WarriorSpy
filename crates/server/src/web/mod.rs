@@ -220,7 +220,7 @@ impl Site {
     }
 
     async fn route(&self, request: &Request) -> Page {
-        const PATHS: [&str; 14] = [
+        const PATHS: [&str; 15] = [
             "/",
             "/login",
             "/account",
@@ -230,6 +230,7 @@ impl Site {
             "/logout",
             "/admin",
             "/admin/news",
+            "/admin/versions",
             "/admin/restart",
             "/admin/accounts",
             "/admin/account",
@@ -248,6 +249,7 @@ impl Site {
             ("POST", "/logout") => self.logout(request).await,
             ("GET", "/admin") => self.admin_home(request).await,
             ("POST", "/admin/news") => self.admin_news(request).await,
+            ("POST", "/admin/versions") => self.admin_versions(request).await,
             ("POST", "/admin/restart") => self.admin_restart(request).await,
             ("GET", "/admin/accounts") => self.admin_accounts(request).await,
             ("GET", "/admin/account") => self.admin_account(request).await,

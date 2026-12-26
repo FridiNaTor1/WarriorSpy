@@ -2,13 +2,16 @@
 //! Game versions: the check at sign-in and the announced restart.
 //!
 //! A game sends its version and platform when it signs in or asks for the news. Older than the title's minimum: it
-//! is refused and told to update. Older than the newest release: it plays and hears of the newer one. A build from
-//! before the check sends nothing and counts as version 0.
+//! is refused and told to update. Older than the newest release: it plays and hears of the newer one; with
+//! `newest_only` it may do so for `update_minutes` after that release was first seen, and is refused then. A build
+//! from before the check sends nothing and counts as version 0.
 
+use crate::core::clock;
 use crate::lock;
 use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
 
 /// Up to four numbers.
@@ -52,7 +55,7 @@ struct Watched<T> {
 
 type Stamp = (SystemTime, u64);
 
-impl<T: Copy> Watched<T> {
+impl<T: Clone> Watched<T> {
     fn new(path: &str) -> Option<Self> {
         (!path.is_empty()).then(|| Self { path: path.into(), state: Mutex::new(None) })
     }
@@ -64,56 +67,164 @@ impl<T: Copy> Watched<T> {
             return None;
         };
         match &*state {
-            Some((seen, value)) if *seen == stamp => *value,
+            Some((seen, value)) if *seen == stamp => value.clone(),
             _ => {
                 let text = std::fs::read_to_string(&self.path).unwrap_or_default();
                 let value = serde_json::from_str(&text).ok().as_ref().and_then(&read);
-                *state = Some((stamp, value));
+                *state = Some((stamp, value.clone()));
                 value
             }
         }
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+/// A release, and when the updater first saw it (Unix time).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Release {
+    pub version: Version,
+    pub since: i64,
+}
+
+/// What the updater leaves for the server: `{"latest": "X.Y.Z", "releases": [{"version": "X.Y.Z", "since": TIME}]}`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Known {
+    pub latest: Option<Version>,
+    /// None in the file of an updater from before `newest_only`.
+    pub releases: Vec<Release>,
+}
+
+impl Known {
+    fn read(value: &Value) -> Option<Self> {
+        let version = |value: &Value, name: &str| value.get(name)?.as_str().and_then(Version::parse);
+        let release =
+            |entry: &Value| Some(Release { version: version(entry, "version")?, since: entry.get("since")?.as_i64()? });
+        let releases = value.get("releases").and_then(Value::as_array);
+        Some(Self {
+            latest: version(value, "latest"),
+            releases: releases.into_iter().flatten().filter_map(release).collect(),
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Verdict {
     Current,
     /// Allowed, but there is a newer release.
     Outdated,
-    /// Older than the minimum.
+    /// Older than what the title wants.
     Refused,
+}
+
+/// What the version check says to one game.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Judged {
+    pub verdict: Verdict,
+    /// The newest release when it is newer than the game.
+    pub newest: Option<Version>,
+    /// Seconds until the game is refused, 0 when it is; `None` when it may go on.
+    pub left: Option<u64>,
+}
+
+/// How a title is played by the newest release only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NewestOnly {
+    /// Seconds that older games have after a release was first seen.
+    pub grace: i64,
 }
 
 /// The version check of one title.
 pub struct Gate {
     pub minimum: Version,
+    pub newest_only: Option<NewestOnly>,
     fixed_latest: Option<Version>,
-    feed: Option<Watched<Version>>,
+    feed: Option<Watched<Known>>,
+    /// An administrator lets older versions play for now. The minimum counts all the same.
+    older: AtomicBool,
 }
 
 impl Gate {
-    /// `latest`: the newest release set by hand; `latest_file`: the updater's `{"latest": "X.Y.Z"}` otherwise.
-    pub fn new(minimum: Version, latest: Option<Version>, latest_file: &str) -> Self {
-        Self { minimum, fixed_latest: latest, feed: Watched::new(latest_file) }
+    /// `latest`: the newest release set by hand; `latest_file`: what the updater found otherwise.
+    pub fn new(minimum: Version, latest: Option<Version>, latest_file: &str, newest_only: Option<NewestOnly>) -> Self {
+        let feed = Watched::new(latest_file);
+        Self { minimum, newest_only, fixed_latest: latest, feed, older: AtomicBool::default() }
+    }
+
+    fn known(&self) -> Known {
+        self.feed.as_ref().and_then(|feed| feed.get(Known::read)).unwrap_or_default()
     }
 
     /// The newest release, if known.
     pub fn latest(&self) -> Option<Version> {
-        let read = |value: &Value| value.get("latest")?.as_str().and_then(Version::parse);
-        self.fixed_latest.or_else(|| self.feed.as_ref()?.get(read))
+        self.fixed_latest.or_else(|| self.known().latest)
+    }
+
+    /// The newest release with the time it was first seen, when the updater said so.
+    pub fn newest(&self) -> Option<Release> {
+        self.known().releases.into_iter().max_by_key(|release| release.version)
+    }
+
+    /// The newest version was set by hand (`latest`).
+    pub fn is_fixed(&self) -> bool {
+        self.fixed_latest.is_some()
+    }
+
+    pub fn older_allowed(&self) -> bool {
+        self.older.load(Ordering::Relaxed)
+    }
+
+    pub fn allow_older(&self, allow: bool) {
+        self.older.store(allow, Ordering::Relaxed);
+    }
+
+    /// The releases that are demanded, each with the time from which on older games are refused. None when the
+    /// newest version was set by hand (`latest`): it has no such time.
+    fn demands(&self) -> Vec<Release> {
+        let counts = !self.older_allowed() && self.fixed_latest.is_none();
+        let Some(NewestOnly { grace }) = self.newest_only.filter(|_| counts) else { return Vec::new() };
+        let ends = |release: Release| Release { since: release.since.saturating_add(grace), ..release };
+        self.known().releases.into_iter().map(ends).collect()
+    }
+
+    /// When games older than the newest release are refused, if they will be.
+    pub fn refuses_from(&self) -> Option<i64> {
+        self.demands().into_iter().max_by_key(|release| release.version).map(|release| release.since)
+    }
+
+    /// The oldest version that may play at this time.
+    pub fn needed(&self, now: i64) -> Version {
+        let due = self.demands().into_iter().filter(|release| release.since <= now).map(|release| release.version);
+        due.fold(self.minimum, Version::max)
     }
 
     /// `version`: what the game sent, or `None` when it sent nothing.
-    pub fn check(&self, version: Option<&str>) -> Verdict {
-        let version = match version {
-            Some(text) => Version::parse(text),
-            None => Some(Version::default()),
-        };
-        match version {
-            None => Verdict::Refused,
-            Some(version) if version < self.minimum => Verdict::Refused,
-            Some(version) if self.latest().is_some_and(|latest| version < latest) => Verdict::Outdated,
-            Some(_) => Verdict::Current,
+    pub fn judge(&self, version: Option<&str>, now: i64) -> Judged {
+        self.judge_version(version.map_or(Some(Version::default()), Version::parse), now)
+    }
+
+    /// The same for a version that was read already; `None`: it was none.
+    pub fn judge_version(&self, version: Option<Version>, now: i64) -> Judged {
+        let newest = self.latest();
+        let Some(version) = version else { return Judged { verdict: Verdict::Refused, newest, left: Some(0) } };
+        let newest = newest.filter(|&newest| version < newest);
+        if version < self.needed(now) {
+            return Judged { verdict: Verdict::Refused, newest, left: Some(0) };
+        }
+        let newer = self.demands().into_iter().filter(|release| version < release.version);
+        let left = newer.map(|release| release.since.saturating_sub(now).unsigned_abs()).min();
+        Judged { verdict: if newest.is_some() { Verdict::Outdated } else { Verdict::Current }, newest, left }
+    }
+}
+
+/// For the log: what counts now.
+impl std::fmt::Display for Gate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let latest = self.latest().map_or("unknown".into(), |latest| latest.to_string());
+        write!(f, "minimum {}, newest release {latest}", self.minimum)?;
+        match self.refuses_from() {
+            Some(from) => write!(f, ", older ones refused from {}", clock::stamp(from)),
+            None if self.newest_only.is_none() || self.fixed_latest.is_some() => Ok(()),
+            None if self.older_allowed() => write!(f, ", older ones allowed by an admin"),
+            None => write!(f, ", older ones refused after an update time"),
         }
     }
 }
@@ -206,19 +317,68 @@ mod tests {
     fn gate() {
         let work = tempfile::tempdir().unwrap();
         let path = work.path().join("latest.json");
-        let gate = Gate::new(v("0.2"), None, path.to_str().unwrap());
+        let gate = Gate::new(v("0.2"), None, path.to_str().unwrap(), None);
+        let check = |gate: &Gate, version| gate.judge(version, 1000).verdict;
         assert_eq!(gate.latest(), None);
-        assert_eq!(gate.check(Some("0.1.9")), Verdict::Refused);
-        assert_eq!(gate.check(None), Verdict::Refused);
-        assert_eq!(gate.check(Some("nonsense")), Verdict::Refused);
-        assert_eq!(gate.check(Some("0.2.0")), Verdict::Current);
+        assert_eq!(check(&gate, Some("0.1.9")), Verdict::Refused);
+        assert_eq!(check(&gate, None), Verdict::Refused);
+        assert_eq!(check(&gate, Some("nonsense")), Verdict::Refused);
+        assert_eq!(check(&gate, Some("0.2.0")), Verdict::Current);
         std::fs::write(&path, r#"{"latest": "0.4.1"}"#).unwrap();
-        assert_eq!(gate.check(Some("0.2.0")), Verdict::Outdated);
-        assert_eq!(gate.check(Some("0.5.0")), Verdict::Current);
+        assert_eq!(check(&gate, Some("0.2.0")), Verdict::Outdated);
+        assert_eq!(check(&gate, Some("0.5.0")), Verdict::Current);
         std::fs::write(&path, "damaged").unwrap();
         assert_eq!(gate.latest(), None);
-        assert_eq!(Gate::new(v("0"), None, "").check(None), Verdict::Current);
-        assert_eq!(Gate::new(v("0"), Some(v("1")), "").check(None), Verdict::Outdated);
+        assert_eq!(check(&Gate::new(v("0"), None, "", None), None), Verdict::Current);
+        assert_eq!(check(&Gate::new(v("0"), Some(v("1")), "", None), None), Verdict::Outdated);
+    }
+
+    #[test]
+    fn only_the_newest_after_a_while() {
+        let work = tempfile::tempdir().unwrap();
+        let path = work.path().join("latest.json");
+        let of = |minimum: &str| Gate::new(v(minimum), None, path.to_str().unwrap(), Some(NewestOnly { grace: 3600 }));
+        let gate = of("0");
+        let judged = |version: &str, now| {
+            let judged = gate.judge(Some(version), now);
+            (judged.verdict, judged.newest.map(|newest| newest.to_string()), judged.left)
+        };
+        // An updater from before this says nothing of times: nobody is refused.
+        std::fs::write(&path, r#"{"latest": "0.5.1"}"#).unwrap();
+        assert_eq!(judged("0.5.0", 1_000_000), (Verdict::Outdated, Some("0.5.1".into()), None));
+        std::fs::write(
+            &path,
+            r#"{"latest": "0.5.2", "releases": [{"version": "0.5.2", "since": 12000},
+                {"version": "0.5.1", "since": 10000}, {"version": "x"}, 7]}"#,
+        )
+        .unwrap();
+        let newest = Some("0.5.2".to_owned());
+        assert_eq!(judged("0.5.0", 12_000), (Verdict::Outdated, newest.clone(), Some(1600)));
+        assert_eq!(judged("0.5.1", 12_000), (Verdict::Outdated, newest.clone(), Some(3600)));
+        assert_eq!(judged("0.5.2", 99_999), (Verdict::Current, None, None));
+        assert_eq!(judged("0.6.0-dev", 99_999), (Verdict::Current, None, None));
+        assert_eq!((gate.needed(13_599), gate.needed(13_600)), (v("0"), v("0.5.1")));
+        assert_eq!(judged("0.5.0", 13_600), (Verdict::Refused, newest.clone(), Some(0)));
+        assert_eq!(judged("0.5.1+1a2b3c4d", 15_599), (Verdict::Outdated, newest.clone(), Some(1)));
+        assert_eq!(judged("0.5.1+1a2b3c4d", 15_600), (Verdict::Refused, newest.clone(), Some(0)));
+        assert_eq!((gate.needed(15_600), gate.refuses_from()), (v("0.5.2"), Some(15_600)));
+        // An administrator lets them play; the minimum still counts.
+        gate.allow_older(true);
+        assert_eq!(judged("0.1.0", 99_999), (Verdict::Outdated, newest, None));
+        assert_eq!(gate.refuses_from(), None);
+        let strict = of("0.6");
+        strict.allow_older(true);
+        assert_eq!(strict.judge(Some("0.5.2"), 99_999).left, Some(0));
+        strict.allow_older(false);
+        assert_eq!(strict.needed(99_999), v("0.6"));
+        gate.allow_older(false);
+        // The newest one was taken back.
+        std::fs::write(&path, r#"{"latest": "0.5.1", "releases": [{"version": "0.5.1", "since": 10000}]}"#).unwrap();
+        assert_eq!(judged("0.5.1", 99_999), (Verdict::Current, None, None));
+        // A version set by hand is announced, no more.
+        let fixed = Gate::new(v("0"), Some(v("0.7")), path.to_str().unwrap(), Some(NewestOnly { grace: 0 }));
+        assert_eq!(fixed.judge(Some("0.5"), 99_999).left, None);
+        assert_eq!(fixed.judge(Some("0.5"), 99_999).verdict, Verdict::Outdated);
     }
 
     #[test]

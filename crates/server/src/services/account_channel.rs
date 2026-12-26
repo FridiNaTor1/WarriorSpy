@@ -6,8 +6,8 @@ use crate::core::net::{self, read_array, read_exact};
 use crate::core::password::Letters;
 use crate::core::signin::{Proof, SignedIn};
 use crate::core::store::device_id;
-use crate::core::versions::{Verdict, Version};
-use crate::core::{logging, random, rules};
+use crate::core::versions::{Judged, Verdict, Version};
+use crate::core::{clock, logging, random, rules};
 use crate::server::Shared;
 use crate::services::{boards, cloud};
 use crate::titles::{Access, Call, Title};
@@ -138,9 +138,10 @@ async fn answer(shared: &Arc<Shared>, ip: Ipv4Addr, request: &[u8]) -> std::resu
     if op >= op::MODULE {
         return module(shared, ip, op, &fields).await;
     }
-    // Builds with the version check add their version (and to CREATE and LOGIN their platform).
+    // Builds with the version check add their version (and to CREATE and LOGIN their platform). News with the platform,
+    // too, are for games from 0.5.0 on, which write the line about a newer release themselves.
     let (plain, versioned) = match op {
-        op::NEWS => (1, 2),
+        op::NEWS => (1, if fields.len() == 3 { 3 } else { 2 }),
         op::CREATE | op::LOGIN => (3, 5),
         op::KEY => (3, 6),
         op::END_KEY => return end_key(shared, &fields).await,
@@ -159,33 +160,39 @@ async fn answer(shared: &Arc<Shared>, ip: Ipv4Addr, request: &[u8]) -> std::resu
     }
     let text = |at: usize| fields.get(at).map_or("", |text| std::str::from_utf8(text).unwrap_or(""));
     let version = versioned.then(|| text(plain));
-    let verdict = title.gate.check(version);
-    let latest = || title.gate.latest().map(|latest| latest.to_string()).unwrap_or_default();
+    let now = clock::unix();
+    let judged = title.gate.judge(version, now);
 
     let mut reply = vec![Status::Ok as u8];
     if op == op::NEWS {
-        if verdict == Verdict::Refused && !versioned {
+        if judged.verdict == Verdict::Refused && !versioned {
             reply.extend_from_slice(title.outdated_news.as_bytes());
             return Ok(reply);
         }
-        if versioned {
-            let left = shared.restart.seconds(crate::core::clock::unix_millis() as f64 / 1000.0);
-            push_field(&mut reply, left.map(|seconds| seconds.to_string()).unwrap_or_default().as_bytes());
+        let restart = shared.restart.seconds(clock::unix_millis() as f64 / 1000.0);
+        let mut line = None;
+        if fields.len() == 3 {
+            push_field(&mut reply, news_words(restart, &judged).as_bytes());
+        } else if versioned {
+            push_field(&mut reply, restart.map(|seconds| seconds.to_string()).unwrap_or_default().as_bytes());
+            line = title.notice(&judged);
         }
         let name = title.name.clone();
         let news = shared.db.call(move |store| store.news(Some(&name))).await.map_err(failed)?;
-        reply.extend_from_slice(news.as_bytes());
+        let texts: Vec<&str> =
+            [line.as_deref(), Some(&news)].into_iter().flatten().filter(|text| !text.is_empty()).collect();
+        reply.extend_from_slice(texts.join(" - ").as_bytes());
         return Ok(reply);
     }
-    if verdict == Verdict::Refused {
+    if judged.verdict == Verdict::Refused {
         let (what, platform) = (if op == op::CREATE { "account creation" } else { "sign-in" }, text(4));
+        let needed = title.gate.needed(now);
         log::info!(
-            "{what} refused for game version {} ({}) from {ip}: minimum {}",
+            "{what} refused for game version {} ({}) from {ip}: minimum {needed}",
             version.unwrap_or("none"),
             if versioned { platform } else { "unknown" },
-            title.gate.minimum
         );
-        return outdated(title, versioned, title.gate.minimum);
+        return outdated(title, versioned, needed);
     }
     let capitals_only = !title.types_small_letters(version);
     if op == op::CREATE {
@@ -226,15 +233,28 @@ async fn answer(shared: &Arc<Shared>, ip: Ipv4Addr, request: &[u8]) -> std::resu
         }
         push_field(&mut reply, signed_in.account.id.to_string().as_bytes());
         push_field(&mut reply, signed_in.account.nick.as_bytes());
-        push_field(&mut reply, &shared.signin.ticket(title, &signed_in));
+        push_field(
+            &mut reply,
+            &shared.signin.ticket(title, &signed_in, version.and_then(Version::parse).unwrap_or_default()),
+        );
         if let Some(key) = key {
             push_field(&mut reply, &key);
         }
     }
     if versioned {
-        push_field(&mut reply, if verdict == Verdict::Outdated { latest() } else { String::new() }.as_bytes());
+        push_field(&mut reply, judged.newest.map(|newest| newest.to_string()).unwrap_or_default().as_bytes());
     }
     Ok(reply)
+}
+
+/// What the news say in numbers: words `NAME=VALUE`. More may come, so games skip those they do not know.
+fn news_words(restart: Option<u64>, judged: &Judged) -> String {
+    let words = [
+        restart.map(|seconds| format!("restart={seconds}")),
+        judged.newest.map(|newest| format!("newest={newest}")),
+        judged.left.map(|seconds| format!("update={seconds}")),
+    ];
+    words.into_iter().flatten().collect::<Vec<_>>().join(" ")
 }
 
 /// Where the services are. Fields: title and version; the version is not looked at yet.

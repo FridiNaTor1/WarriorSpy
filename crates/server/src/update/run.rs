@@ -2,8 +2,7 @@
 //! One pass of the updater. `warriorspy-update.timer` starts it as root every ten minutes; `docs/DEPLOY.md`
 //! describes it.
 //!
-//! It reads the release lists (at most every `interval` minutes): each title's own, for the "a newer version is
-//! available" notice, and the server's. A newer server release is downloaded, checked (SHA-256 and signature) and
+//! It looks at the titles' release lists (`titles.rs`) and, at most every `interval` minutes, at the server's. A newer server release is downloaded, checked (SHA-256 and signature) and
 //! unpacked. A restart ends every game that runs over the relay, so it waits for them, for some hours if need be;
 //! while anyone is online it is announced ahead and waits for running missions. Then the database is backed up and the release's `install.sh` runs, which goes back by itself when the new server does not answer.
 //! A release that failed is not tried again.
@@ -16,6 +15,7 @@ use crate::titles::Titles;
 use crate::update::feed::{self, ServerRelease};
 use crate::update::release::{self, MAX_ARCHIVE, Manifest, installed_version};
 use crate::update::signature::{self, RELEASE_KEYS};
+use crate::update::titles;
 use crate::{Error, Result};
 use rustix::fs::{FlockOperation, flock};
 use serde_json::{Map, Value, json};
@@ -33,7 +33,7 @@ struct Settings {
     feed: String,
     /// Public keys whose signatures count, instead of the built-in ones.
     keys: Vec<String>,
-    /// Seconds between two reads of the lists.
+    /// Seconds between two reads of the server's list.
     interval: f64,
     /// Seconds a restart is announced ahead, and then waits for missions.
     announce: f64,
@@ -81,7 +81,7 @@ pub fn check(ini: &Ini) -> Result<()> {
     Settings::read(&ini.section_or_empty("update")).map(|_| ())
 }
 
-fn say(message: &str) {
+pub(super) fn say(message: &str) {
     println!("{message}");
 }
 
@@ -90,7 +90,7 @@ fn now() -> f64 {
 }
 
 /// Replaces a small file at once, readable by the service's own user.
-fn publish(path: &Path, text: &str) -> Result<()> {
+pub(super) fn publish(path: &Path, text: &str) -> Result<()> {
     let mut temporary = path.as_os_str().to_owned();
     temporary.push(".tmp");
     create(Path::new(&temporary), text)?;
@@ -110,27 +110,27 @@ fn create(path: &Path, text: &str) -> Result<()> {
     Ok(std::io::Write::write_all(&mut file, text.as_bytes())?)
 }
 
-/// What the updater remembers between two passes: `state.json`. The first server's updater uses the same file, so
+/// What the updater remembers between two passes: `state.json`, and `titles.json` for the titles. The first server's updater uses the same file, so
 /// its own keys (`feed`, `checked`) stay as they are and `failed` counts for both.
-struct State {
+pub(super) struct State {
     path: PathBuf,
     data: Map<String, Value>,
 }
 
 impl State {
-    fn load(path: PathBuf) -> Self {
+    pub(super) fn load(path: PathBuf) -> Self {
         let text = std::fs::read_to_string(&path).unwrap_or_default();
         let data = serde_json::from_str(&text).ok().and_then(|value: Value| value.as_object().cloned());
         Self { path, data: data.unwrap_or_default() }
     }
 
-    fn save(&self) -> Result<()> {
+    pub(super) fn save(&self) -> Result<()> {
         let temporary = self.path.with_extension("json.tmp");
         std::fs::write(&temporary, format!("{:#}", Value::Object(self.data.clone())))?;
         Ok(std::fs::rename(&temporary, &self.path)?)
     }
 
-    fn table(&mut self, name: &str) -> &mut Map<String, Value> {
+    pub(super) fn table(&mut self, name: &str) -> &mut Map<String, Value> {
         let entry = self.data.entry(name).or_insert_with(|| json!({}));
         if !entry.is_object() {
             *entry = json!({});
@@ -354,26 +354,13 @@ fn back_up(ini: &Ini, folder: &Path, label: &str) -> Result<Option<PathBuf>> {
     Ok(Some(copy))
 }
 
-/// Reads the release lists; false when the server's own cannot be read.
-fn look(settings: &Settings, titles: &Titles, state: &mut State) -> Result<bool> {
-    let read = |url: &str| feed::fetch(url, 4 << 20, 60).and_then(|data| feed::parse(&data));
-    for title in titles.iter() {
-        let (Some(url), false) = (&title.releases, title.latest_file.is_empty()) else { continue };
-        match read(url) {
-            Ok(newest) => {
-                let Some(newest) = newest.release else { continue };
-                let text = json!({ "latest": newest.to_string(), "tag": "", "checked": clock::unix() }).to_string();
-                publish(Path::new(&title.latest_file), &text)?;
-                state.table("titles").insert(title.name.clone(), newest.to_string().into());
-            }
-            Err(error) => say(&format!("release list of {} unavailable: {error}", title.name)),
-        }
-    }
-    let found = read(&settings.feed);
+/// Reads the server's release list; false when that is not possible.
+fn look(settings: &Settings, state: &mut State) -> Result<bool> {
+    let found = read_feed(settings);
     let good = found.is_ok();
     match found {
-        Ok(newest) => {
-            let server = newest.server.map_or(Value::Null, |server| server.to_json());
+        Ok(server) => {
+            let server = server.map_or(Value::Null, |server| server.to_json());
             let looked = json!({ "source": settings.feed, "checked": now(), "server": server });
             state.data.insert("server_feed".into(), looked);
         }
@@ -381,6 +368,10 @@ fn look(settings: &Settings, titles: &Titles, state: &mut State) -> Result<bool>
     }
     state.save()?;
     Ok(good)
+}
+
+fn read_feed(settings: &Settings) -> Result<Option<ServerRelease>> {
+    feed::server_release(&feed::fetch(&settings.feed, 4 << 20, 60)?)
 }
 
 #[derive(Clone, Copy, Default)]
@@ -410,7 +401,8 @@ pub fn run(config: &Path, options: Options) -> Result<bool> {
         return Ok(true);
     };
     let _announcement = Announcement::new(&settings);
-    if options.restart { restart(&settings, options) } else { pass(&ini, &settings, options) }
+    let work = || if options.restart { restart(&settings, options) } else { pass(&ini, &settings, options) };
+    if settings.check { titles::watch(&Titles::read(&ini)?, &settings.state, work) } else { work() }
 }
 
 /// A planned restart: at the moment an update would choose.
@@ -437,14 +429,14 @@ fn pass(ini: &Ini, settings: &Settings, options: Options) -> Result<bool> {
     let known = state.data.get("server_feed").filter(|known| known.get("source") == Some(&json!(settings.feed)));
     let checked = known.and_then(|known| known.get("checked")?.as_f64()).unwrap_or(0.0);
     if (options.now || options.check_only || !(0.0..settings.interval).contains(&(now() - checked)))
-        && !look(settings, &Titles::read(ini)?, &mut state)?
+        && !look(settings, &mut state)?
     {
         return Ok(false);
     }
     let server = state.data.get("server_feed").and_then(|known| ServerRelease::from_json(known.get("server")?));
     if options.check_only {
-        for (title, version) in state.table("titles").iter() {
-            say(&format!("{title}: newest release {}", version.as_str().unwrap_or("unknown")));
+        for (title, version) in titles::newest_known(&settings.state) {
+            say(&format!("{title}: newest release {version}"));
         }
         say(&format!("server release {}", server.map_or("none".into(), |server| server.version)));
         return Ok(true);
@@ -490,10 +482,7 @@ fn pass(ini: &Ini, settings: &Settings, options: Options) -> Result<bool> {
     }
     if !options.now {
         let countdown = Countdown { settings, version: &server.version, urgent, started: now() };
-        let newer = || {
-            let read = feed::fetch(&settings.feed, 4 << 20, 60).and_then(|data| feed::parse(&data));
-            read.ok().and_then(|newest| newest.server).is_some_and(|newest| newest.version != server.version)
-        };
+        let newer = || read_feed(settings).ok().flatten().is_some_and(|newest| newest.version != server.version);
         if !countdown.run(newer)? {
             // The next pass reads the list again and takes the other one.
             state.data.remove("server_feed");

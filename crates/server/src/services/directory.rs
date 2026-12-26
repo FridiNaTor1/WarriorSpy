@@ -10,7 +10,7 @@ use crate::server::Shared;
 use crate::services::udp::{self, Gate};
 use crate::titles::{Title, Titles};
 use crate::{Result, lock};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
@@ -368,8 +368,9 @@ impl Directory {
         }
     }
 
-    /// The plain answer to a list request.
-    fn list(&self, title: &Title, viewer: Ipv4Addr, columns: &[&[u8]]) -> Vec<u8> {
+    /// The plain answer to a list request. `hidden`: hosts whose games are too old by now; who could still join them
+    /// has a newer one.
+    fn list(&self, title: &Title, viewer: Ipv4Addr, columns: &[&[u8]], hidden: &HashSet<Vec<u8>>) -> Vec<u8> {
         let now = Instant::now();
         let tables = lock(&self.tables);
         let shown = |host: &Listing| {
@@ -380,6 +381,7 @@ impl Directory {
                     .as_ref()
                     .is_none_or(|wanted| host.info.get(b"maxplayers".as_slice()) == Some(wanted))
                 && title.module.lists(&host.info)
+                && host.info.get(b"hostname".as_slice()).is_none_or(|name| !hidden.contains(name))
         };
         let mut hosts: Vec<_> = tables.hosts.iter().filter(|(_, host)| shown(host)).collect();
         hosts.sort_unstable_by_key(|(_, host)| host.order);
@@ -423,7 +425,7 @@ pub async fn serve(shared: &Arc<Shared>, stream: &mut TcpStream, ip: Ipv4Addr) -
     let Some(request) = qr2::parse_list_request(&request) else { return Ok(()) };
     let directory = &shared.directory;
     let Some(title) = directory.title(request.title) else { return Ok(()) };
-    let answer = directory.list(title, ip, &request.columns);
+    let answer = directory.list(title, ip, &request.columns, &shared.hub.refused_hosts(title));
     write_all(stream, &qr2::seal_list(&request.seed, &title.key, &random::bytes(), answer), 60).await?;
 
     // A joining player sends its cookie on the same connection.
@@ -482,7 +484,7 @@ mod tests {
     /// The column as a player sees it.
     fn column(directory: &Directory) -> Vec<u8> {
         let title = Arc::clone(directory.title(b"game").unwrap());
-        let plain = directory.list(&title, VIEWER, &[qr2::PING]);
+        let plain = directory.list(&title, VIEWER, &[qr2::PING], &HashSet::new());
         let row = &plain[7 + 9 + 1 + 7..plain.len() - 5];
         row.strip_prefix(b"\xff").unwrap().strip_suffix(b"\0").unwrap().to_vec()
     }

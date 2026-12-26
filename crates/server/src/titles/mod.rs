@@ -12,7 +12,7 @@ pub mod generic;
 use crate::core::boards::Boards;
 use crate::core::ini::{Ini, Section};
 use crate::core::store::{Account, Store};
-use crate::core::versions::{Gate, Version};
+use crate::core::versions::{Gate, Judged, NewestOnly, Version};
 use crate::{Error, Result};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -22,8 +22,11 @@ use warriorspy_proto::qr2::Info;
 type Make = fn() -> Arc<dyn TitleModule>;
 
 /// Every module, with the name `module =` takes. The title names a module knows by itself follow.
-const MODULES: &[(&str, &[&str], Make)] =
-    &[("generic", &[], || Arc::new(generic::Generic)), ("fsw", &[fsw::PAL], || Arc::new(fsw::FullSpectrumWarrior))];
+const MODULES: &[(&str, &[&str], Make)] = &[
+    ("generic", &[], || Arc::new(generic::Generic)),
+    ("fsw", &[fsw::PAL], || Arc::new(fsw::FullSpectrumWarrior)),
+    ("fswth", &[fsw::TEN_HAMMERS], || Arc::new(fsw::TenHammers)),
+];
 
 macro_rules! services {
     ($($(#[doc = $doc:literal])* $name:ident,)*) => {
@@ -86,6 +89,10 @@ pub struct Defaults {
     pub small_letters: Version,
     /// Where the title's own releases are announced (a GitHub API release list), for the newer-version notice.
     pub releases: Option<String>,
+    /// A file that a release must have to count, or empty for any release.
+    pub release_file: String,
+    /// Whether only the newest release may play, some time after it came out.
+    pub newest_only: bool,
     /// The news for builds from before the version check while they may not sign in.
     pub outdated_news: String,
 }
@@ -165,6 +172,7 @@ pub struct Title {
     pub gate: Gate,
     pub small_letters: Version,
     pub releases: Option<String>,
+    pub release_file: String,
     pub latest_file: String,
     pub outdated_news: String,
     /// Cross-save cap of this title instead of `[limits] cloud_bytes`.
@@ -178,6 +186,20 @@ impl Title {
     /// Whether the accounts were made for this title.
     pub fn is_home(&self) -> bool {
         self.realm == self.name
+    }
+
+    /// The line for a game that is refused, or will be: English, for games that do not write it themselves.
+    pub fn notice(&self, judged: &Judged) -> Option<String> {
+        let left = judged.left?;
+        Some(match (judged.newest, left.div_ceil(60)) {
+            (None, 0) => self.outdated_news.clone(),
+            (None, _) => return None,
+            (Some(newest), 0) => format!("Version {newest} is out. Update the game to play online."),
+            (Some(newest), 1) => format!("Version {newest} is out. Update within 1 minute to keep playing online."),
+            (Some(newest), minutes) => {
+                format!("Version {newest} is out. Update within {minutes} minutes to keep playing online.")
+            }
+        })
     }
 
     /// Whether a game of this version (`None`: it sent none) can type small letters.
@@ -286,6 +308,9 @@ impl Titles {
                 _ => format!("{shared_latest}-{name}"),
             },
         };
+        let minutes = own.decimal("update_minutes", 60.0)?;
+        let newest_only = own.boolean("newest_only", defaults.newest_only)?;
+        let newest_only = newest_only.then_some(NewestOnly { grace: (60.0 * minutes.max(0.0)) as i64 });
         let players = own.number("players", defaults.players as i64)?;
         let title = Title {
             name: name.into(),
@@ -300,9 +325,10 @@ impl Titles {
                 None => defaults.listed_players.map(|n| n.to_string().into_bytes()),
             },
             guests: own.get("guests").map(Into::into).or(defaults.guests).filter(|prefix| !prefix.is_empty()),
-            gate: Gate::new(minimum, latest, &latest_file),
+            gate: Gate::new(minimum, latest, &latest_file, newest_only),
             small_letters,
             releases: own.get("releases").map(Into::into).or(defaults.releases).filter(|url| !url.is_empty()),
+            release_file: own.text("release_file", &defaults.release_file).into(),
             latest_file,
             outdated_news: own.text("outdated_news", &defaults.outdated_news).into(),
             cloud_bytes: own
@@ -341,6 +367,7 @@ const _: () = assert!(op::MODULE == 128);
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::versions::Verdict;
 
     fn read(text: &str) -> Result<Titles> {
         Titles::read(&Ini::parse(text).unwrap())
@@ -378,6 +405,44 @@ mod tests {
     }
 
     #[test]
+    fn who_wants_the_newest_release_only() {
+        let titles = read(
+            "[games]\nfswps2pal=WSFSW1\n[title:fswth]\nkey=WSFTH1\naccounts=fswps2pal\nupdate_minutes=0.5\n\
+             [title:other]\nkey=x\n[title:strict]\nkey=x\nnewest_only=1\nrelease_file=done.json\n",
+        )
+        .unwrap();
+        let of = |name: &str| {
+            let title = titles.get(name.as_bytes()).unwrap();
+            (title.gate.newest_only.map(|demand| demand.grace), title.release_file.as_str())
+        };
+        assert_eq!(of("fswps2pal"), (Some(3600), "FSWLauncher-update.json"));
+        assert_eq!(of("fswth"), (Some(30), "FSWLauncher-update.json"));
+        assert_eq!((of("other"), of("strict")), ((None, ""), (Some(3600), "done.json")));
+        let (first, second) = (titles.get(b"fswps2pal").unwrap(), titles.get(b"fswth").unwrap());
+        assert!(second.players == 8 && second.listed_players.is_none() && first.releases == second.releases);
+    }
+
+    #[test]
+    fn what_an_older_game_reads() {
+        let titles = read("[games]\nfswps2pal=WSFSW1\n").unwrap();
+        let line = |newest: Option<&str>, left| {
+            let judged = Judged { verdict: Verdict::Outdated, newest: newest.and_then(Version::parse), left };
+            titles.first().notice(&judged).unwrap_or_default()
+        };
+        assert_eq!(line(Some("0.5.1"), None), "");
+        assert_eq!(
+            line(Some("0.5.1"), Some(2761)),
+            "Version 0.5.1 is out. Update within 47 minutes to keep playing online."
+        );
+        assert_eq!(
+            line(Some("0.5.1"), Some(60)),
+            "Version 0.5.1 is out. Update within 1 minute to keep playing online."
+        );
+        assert_eq!(line(Some("0.5.1"), Some(0)), "Version 0.5.1 is out. Update the game to play online.");
+        assert!(line(None, Some(0)).starts_with("This version of Full Spectrum Warrior is too old"));
+    }
+
+    #[test]
     fn mistakes_are_named() {
         for text in [
             "",
@@ -390,6 +455,8 @@ mod tests {
             "[title:a]\nkey=x\naccounts=b\n",
             "[title:a]\nkey=x\nminimum=new\n",
             "[title:a]\nkey=x\nplayers=0\n",
+            "[title:a]\nkey=x\nnewest_only=maybe\n",
+            "[title:a]\nkey=x\nupdate_minutes=soon\n",
         ] {
             assert!(read(text).is_err(), "{text:?}");
         }

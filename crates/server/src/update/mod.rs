@@ -5,3 +5,4 @@ pub mod feed;
 pub mod release;
 pub mod run;
 pub mod signature;
+pub mod titles;

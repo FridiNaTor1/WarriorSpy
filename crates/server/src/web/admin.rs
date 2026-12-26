@@ -11,6 +11,7 @@ use super::pages::{self, Viewer, done, layout, problem};
 use super::{DAY, Page, Session, Site, Stop, token_matches};
 use crate::core::store::{Account, AdminEntry, Contradiction, Kept, Mark, Missing, Store};
 use crate::core::{clock, logging, random, rules};
+use crate::titles::Titles;
 use crate::{Result, VERSION, lock};
 use std::fmt::Write;
 
@@ -22,6 +23,8 @@ fn done_text(what: &str) -> &'static str {
     match what {
         "restart" => "The server restarts within a minute.",
         "news" => "The ticker message was saved. Players see it within a minute.",
+        "older" => "Older versions of the game may play until you change it.",
+        "newest" => "Older versions of the game are refused again when their time is up.",
         "rename" => "The account was renamed.",
         "disable" => "The account was disabled and signed out.",
         "enable" => "The account was enabled.",
@@ -161,6 +164,51 @@ the game; a character its font lacks shows as ?.</p>
         if text.is_empty() { " empty" } else { "" },
         csrf_field(session),
         text.chars().count()
+    )
+}
+
+/// The version check of every title, with the switch for a release that turned out bad.
+fn versions_card(session: &Session, titles: &Titles) -> String {
+    let mut body = String::new();
+    for title in titles.iter() {
+        let gate = &title.gate;
+        let newest = gate.newest();
+        let demands = gate.newest_only.is_some() && !gate.is_fixed();
+        let refuses = match gate.refuses_from() {
+            _ if !demands => "no".into(),
+            _ if gate.older_allowed() => r#"<span class="tag off">switched off</span>"#.into(),
+            Some(from) if from <= clock::unix() => format!("since {}", clock::stamp(from)),
+            Some(from) => format!("from {}", clock::stamp(from)),
+            None => "not yet".into(),
+        };
+        let button = if !demands {
+            String::new()
+        } else {
+            let (value, label) = if gate.older_allowed() {
+                ("newest", "Only the newest version")
+            } else {
+                ("older", "Let older versions play")
+            };
+            format!(
+                r#"<form method="post" action="/admin/versions" class="inline">{}<input type="hidden" name="title" value="{}"><button name="what" value="{value}">{label}</button></form>"#,
+                csrf_field(session),
+                escape(&title.name)
+            )
+        };
+        let _ = write!(
+            body,
+            "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{refuses}</td><td>{button}</td></tr>",
+            escape(&title.label),
+            gate.latest().map_or("unknown".into(), |latest| latest.to_string()),
+            newest.map_or("-".into(), |newest| clock::stamp(newest.since)),
+            gate.minimum,
+        );
+    }
+    format!(
+        r#"<section class="card" id="versions"><h2>Game versions</h2>
+<table><thead><tr><th>Game</th><th>Newest</th><th>Seen</th><th>Minimum</th><th>Older ones refused</th><th></th></tr></thead><tbody>{body}</tbody></table>
+<p class="hint">When a release turns out bad, let older versions play until a good one is out. The minimum of the
+configuration counts all the same.</p></section>"#
     )
 }
 
@@ -365,6 +413,7 @@ impl Site {
 {}
 {}
 {}
+{}
 <section class="card" id="find">
 <h2>Accounts</h2>
 <form method="get" action="/admin/accounts" class="row">
@@ -383,6 +432,7 @@ impl Site {
             done(done_text(request.query("done"))),
             news_card(&session, &news, ""),
             self.status_card(&session).await?,
+            versions_card(&session, &self.shared.titles),
             log_table(&entries),
             log_card()
         );
@@ -410,6 +460,27 @@ impl Site {
         };
         self.shared.db.call(change).await?;
         Ok(Response::redirect("/admin?done=news"))
+    }
+
+    /// Lets versions play that a title's newest release would end, or no more.
+    pub(super) async fn admin_versions(&self, request: &Request) -> Page {
+        let session = self.admin_post(request).await?;
+        let title = self.shared.titles.get(request.field("title").as_bytes()).cloned();
+        let title = title.filter(|title| title.gate.newest_only.is_some());
+        let (Some(title), what @ ("older" | "newest")) = (title, request.field("what")) else {
+            return Ok(pages::error(400, "There is no such game."));
+        };
+        let (admin, older) = (session.of.account.id, what == "older");
+        let action = if older { "older versions may play" } else { "only the newest version" };
+        let name = title.name.clone();
+        let change = move |store: &mut Store| {
+            store.allow_older(&name, older)?;
+            store.log_admin(admin, action, None, &name)
+        };
+        self.shared.db.call(change).await?;
+        title.gate.allow_older(older);
+        log::info!("admin {admin}: {action}: {}", title.name);
+        Ok(Response::redirect(format!("/admin?done={what}")))
     }
 
     pub(super) async fn admin_accounts(&self, request: &Request) -> Page {

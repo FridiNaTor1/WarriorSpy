@@ -140,8 +140,10 @@ pub(super) async fn answer(
         return refuse(Status::Disabled);
     };
     let Some(version) = text(fields[3], MAX_TEXT) else { return refuse(Status::BadRequest) };
-    if title.gate.check(Some(version)) == Verdict::Refused {
-        return outdated(title, true, title.gate.minimum);
+    // A result waits on the player's device meanwhile and comes with the newer version.
+    let now = clock::unix();
+    if title.gate.judge(Some(version), now).verdict == Verdict::Refused {
+        return outdated(title, true, title.gate.needed(now));
     }
     let Some(proof) = proof(fields[1], fields[2]) else { return refuse(Status::BadRequest) };
     let signed_in = shared.signin.prove(ip.into(), &title.realm, proof, false).await.map_err(failed)?;

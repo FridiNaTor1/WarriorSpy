@@ -15,7 +15,7 @@ use crate::services::hub::Hub;
 use crate::services::negotiation::Negotiator;
 use crate::services::udp::{self, Gate};
 use crate::services::{account_channel, chat, friends};
-use crate::titles::Titles;
+use crate::titles::{Title, Titles};
 use crate::web::{Settings, Site};
 use crate::{Error, Result, lock};
 use sha2::{Digest, Sha256};
@@ -339,6 +339,31 @@ async fn report(shared: Arc<Shared>, period: Duration) {
     }
 }
 
+/// What the log said last of each title's version check.
+#[derive(Default)]
+struct Versions(Vec<String>);
+
+impl Versions {
+    fn log(&mut self, titles: &Titles) {
+        let first = &titles.first().name;
+        let line = |title: &Arc<Title>| {
+            let name = if title.name == *first { String::new() } else { format!(" of {}", title.name) };
+            format!("game versions{name}: {}", title.gate)
+        };
+        let lines: Vec<String> = titles.iter().map(line).collect();
+        lines.iter().filter(|line| !self.0.contains(line)).for_each(|line| log::info!("{line}"));
+        self.0 = lines;
+    }
+}
+
+/// Tells the log when the updater found another release.
+async fn watch_versions(shared: Arc<Shared>, mut versions: Versions) {
+    loop {
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        versions.log(&shared.titles);
+    }
+}
+
 /// Answers every request on the metrics port with the numbers.
 async fn serve_metrics(shared: Arc<Shared>, listener: TcpListener) {
     loop {
@@ -485,6 +510,7 @@ async fn start(
     let mut store = Store::open(Path::new(database))?;
     for title in titles.iter() {
         store.add_tables(title.module.tables())?;
+        title.gate.allow_older(store.older_allowed(&title.name)?);
         if let Some(boards) = &title.boards {
             store.forget_listed(&title.name, boards)?;
             let changed = store.rate_boards(&title.name, boards)?;
@@ -574,11 +600,9 @@ async fn start(
         ports.master,
         ports.natneg
     );
-    for title in shared.titles.iter() {
-        let latest = title.gate.latest().map_or("unknown".into(), |latest| latest.to_string());
-        let name = if title.name == shared.titles.first().name { String::new() } else { format!(" of {}", title.name) };
-        log::info!("game versions{name}: minimum {}, newest release {latest}", title.gate.minimum);
-    }
+    let mut versions = Versions::default();
+    versions.log(&shared.titles);
+    tokio::spawn(watch_versions(Arc::clone(&shared), versions));
     tokio::spawn(report(Arc::clone(&shared), basics.status_period));
     tokio::spawn(note_played(Arc::clone(&shared)));
     tokio::spawn(friends::keep_up(shared.db.clone(), Arc::clone(&shared.hub)));

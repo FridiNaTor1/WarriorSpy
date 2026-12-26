@@ -5,7 +5,8 @@
 use crate::core::limits::Bucket;
 use crate::core::signin::Pass;
 use crate::core::store::{Account, Store};
-use crate::core::{logging, net, random, rules};
+use crate::core::versions::{Verdict, Version};
+use crate::core::{clock, logging, net, random, rules};
 use crate::server::Shared;
 use crate::services::friends::{self, Caller, FriendStatus, Reply};
 use crate::services::hub::{ConnectionId, JoinRefusal, Outbox};
@@ -50,6 +51,7 @@ pub async fn serve(shared: &Arc<Shared>, mut stream: TcpStream, ip: Ipv4Addr) ->
         id,
         out: out.clone(),
         account: 0,
+        version: Some(Version::default()),
         name: None,
         nick: None,
         reader,
@@ -103,6 +105,8 @@ struct Session {
     out: Outbox,
     /// 0 before a sign-in and for guests.
     account: i64,
+    /// The game's version: of its sign-in, or what a guest said (0 when it said none); `None` when it is not asked for.
+    version: Option<Version>,
     /// The name this connection may take.
     name: Option<String>,
     nick: Option<String>,
@@ -176,6 +180,10 @@ impl Session {
             "LOGIN" if self.name.is_none() => return self.login(arguments).await,
             "USRIP" => {
                 self.out.send(&format!(":s 302 * :u@{}", self.ip));
+                return Ok(Next::Go);
+            }
+            "VERSION" if self.account == 0 && self.nick.is_none() => {
+                self.version = Some(Version::parse(arguments).unwrap_or_default());
                 return Ok(Next::Go);
             }
             "NICK" if self.nick.is_none() => return self.take_name(arguments).await,
@@ -264,7 +272,7 @@ impl Session {
                 let checked = self.shared.signin.check_digest(self.ip.into(), &self.title.realm, nick, digest).await?;
                 match checked {
                     Ok(Account { id, nick, password_changed, .. }) => {
-                        Pass { account: id, nick, password_changed, device: None }
+                        Pass { account: id, nick, password_changed, device: None, version: None }
                     }
                     Err(_) => return self.refuse_login(),
                 }
@@ -284,9 +292,22 @@ impl Session {
             return self.refuse_login();
         }
         self.account = account;
+        self.version = pass.version;
         self.name = Some(pass.nick);
         self.out.send(&format!(":s 707 * {account} {account}"));
         Ok(Next::Go)
+    }
+
+    /// The versions for a game that is too old by now: the newest and the oldest that may play. Whoever signed in
+    /// before the deadline stays, and so do the rooms and games that are there.
+    fn outdated(&self, what: &str) -> Option<String> {
+        let (gate, now, version) = (&self.title.gate, clock::unix(), self.version?);
+        let refused = gate.judge_version(Some(version), now).verdict == Verdict::Refused;
+        refused.then(|| {
+            let needed = gate.needed(now);
+            log::info!("{what} refused for game version {version}: minimum {needed}");
+            format!("{} {needed} :Update required", gate.latest().unwrap_or(needed).max(needed))
+        })
     }
 
     async fn take_name(&mut self, nick: &str) -> Result<Next> {
@@ -294,6 +315,10 @@ impl Session {
             return Ok(Next::End);
         }
         if self.name.is_none() && self.title.guests.as_ref().is_some_and(|prefix| rules::is_guest(nick, prefix)) {
+            if let Some(versions) = self.outdated("guest") {
+                self.out.send(&format!(":s 465 * {versions}"));
+                return Ok(Next::End);
+            }
             let (realm, wanted) = (self.title.realm.clone(), nick.to_owned());
             if self.shared.db.call(move |store| store.find(&realm, &wanted)).await?.is_none() {
                 self.name = Some(nick.into());
@@ -317,7 +342,7 @@ impl Session {
         let hub = &self.shared.hub;
         let mut tries = if hub.replace(self.id, &self.title.name) { 60 } else { 0 };
         loop {
-            if hub.enter(self.id, &self.title, nick, self.account, self.out.clone()) {
+            if hub.enter(self.id, &self.title, nick, self.account, self.version, self.out.clone()) {
                 return true;
             }
             if tries == 0 {
@@ -334,6 +359,13 @@ impl Session {
         let known = !staging || room.strip_prefix(&self.lobby).is_some_and(|rest| self.title.module.room(rest));
         if !known || password.chars().count() > MAX_PASSWORD || password.contains(' ') {
             return Ok(Next::End);
+        }
+        if staging
+            && !self.shared.hub.rooms_of(self.id).iter().any(|joined| joined == room)
+            && let Some(versions) = self.outdated("room")
+        {
+            self.out.send(&format!(":s 465 {nick} {versions}"));
+            return Ok(Next::Go);
         }
         let token = password.strip_prefix('~');
         if let Some(token) = token

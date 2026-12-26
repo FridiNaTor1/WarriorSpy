@@ -17,6 +17,8 @@ impl TitleModule for Generic {
             minimum: Version::default(),
             small_letters: Version::default(),
             releases: None,
+            release_file: String::new(),
+            newest_only: false,
             outdated_news: "This version of the game is too old for WarriorSpy. Update the game to play online.".into(),
         }
     }

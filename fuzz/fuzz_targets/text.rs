@@ -13,7 +13,7 @@ fuzz_target!(|data: &[u8]| {
         let _ = head.cookie("session");
         let _ = head.client("127.0.0.1".parse().unwrap(), true);
     });
-    let _ = feed::parse(data);
+    let _ = feed::releases(data);
     let Ok(text) = std::str::from_utf8(data) else { return };
     let _ = form(text);
     if let Some(back) = form(&format!("name={}", quote(text))) {

@@ -1,5 +1,5 @@
 [Unit]
-Description=WarriorSpy self-update check every ten minutes (the release feed at most hourly)
+Description=WarriorSpy self-update check every ten minutes (the games' releases, and its own at most hourly)
 
 [Timer]
 OnBootSec=10min

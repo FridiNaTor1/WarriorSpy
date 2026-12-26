@@ -5,6 +5,7 @@ use crate::core::limits::{Buckets, Limits, Window};
 use crate::core::metrics::Metrics;
 use crate::core::password::{self, Form, Letters, Verifier};
 use crate::core::store::{Account, Db, DeviceId, device_id};
+use crate::core::versions::Version;
 use crate::core::{logging, random};
 use crate::titles::Title;
 use crate::{Error, Result, lock};
@@ -35,6 +36,8 @@ pub struct Pass {
     pub password_changed: i64,
     /// The device whose key this rests on.
     pub device: Option<DeviceId>,
+    /// The game's version; `None` for the original protocol's sign-in, which knows no versions.
+    pub version: Option<Version>,
 }
 
 /// What a request proves its account with.
@@ -373,7 +376,7 @@ impl SignIn {
     }
 
     /// A ticket for the chat service, so no password crosses that connection.
-    pub fn ticket(&self, title: &Title, of: &SignedIn) -> [u8; 32] {
+    pub fn ticket(&self, title: &Title, of: &SignedIn, version: Version) -> [u8; 32] {
         let token = random::bytes();
         let mut tickets = lock(&self.tickets);
         let now = Instant::now();
@@ -388,6 +391,7 @@ impl SignIn {
                     nick: of.account.nick.clone(),
                     password_changed: of.account.password_changed,
                     device: of.device,
+                    version: Some(version),
                 },
             },
         );
@@ -569,12 +573,12 @@ mod tests {
         let (a, b) = (titles.get(b"a").unwrap(), titles.get(b"b").unwrap());
         sign_in.create(IP, "a", "KILO", b"x", Letters::AnyCase, false).await.unwrap().ok().unwrap();
         let account = sign_in.prove(IP, "a", Proof::Password("KILO", b"x"), false).await.unwrap().ok().unwrap();
-        let ticket = sign_in.ticket(a, &account);
+        let ticket = sign_in.ticket(a, &account, Version::default());
         let pass = sign_in.redeem(&ticket, a).unwrap();
         assert_eq!((pass.account, pass.nick.as_str(), pass.device), (account.account.id, "KILO", None));
         assert_eq!(sign_in.redeem(&ticket, a), None);
-        assert_eq!(sign_in.redeem(&sign_in.ticket(a, &account), b), None);
-        let ticket = sign_in.ticket(a, &account);
+        assert_eq!(sign_in.redeem(&sign_in.ticket(a, &account, Version::default()), b), None);
+        let ticket = sign_in.ticket(a, &account, Version::default());
         sign_in.drop_tickets(account.account.id);
         assert_eq!(sign_in.redeem(&ticket, a), None);
     }
@@ -594,7 +598,7 @@ mod tests {
         assert_eq!(prove(&key, "a").await, Ok(Some(id)));
         assert_eq!(prove(&first, "a").await, Err(Status::Denied), "only one key is allowed");
         let signed_in = sign_in.prove(IP, "a", Proof::Key(&key), false).await.unwrap().ok().unwrap();
-        let ticket = sign_in.ticket(title, &signed_in);
+        let ticket = sign_in.ticket(title, &signed_in, Version::default());
         sign_in.drop_device(&id);
         assert_eq!(sign_in.redeem(&ticket, title), None);
         assert_eq!(prove(&key, "b").await, Err(Status::Denied), "another title's accounts");

@@ -9,6 +9,7 @@ mod health;
 
 use crate::core::ini::Ini;
 use crate::core::{keyfile, random};
+use crate::titles::Titles;
 use crate::update::{release, run};
 use crate::{Error, Result, VERSION, server};
 use std::path::{Path, PathBuf};
@@ -183,6 +184,9 @@ fn run(arguments: &[String]) -> Result<bool> {
 /// Prints what is wrong with a configuration; whether nothing is.
 fn check_configuration(ini: &Ini) -> Result<bool> {
     check::usable(ini)?;
+    for title in Titles::read(ini)?.iter() {
+        println!("{}: {}", title.name, title.gate);
+    }
     let problems = check::problems(ini);
     for problem in &problems {
         println!("PROBLEM {problem}");

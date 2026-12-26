@@ -26,7 +26,24 @@ fn news_key(title: Option<&str>) -> String {
     title.map_or_else(|| "news".into(), |title| format!("news:{title}"))
 }
 
+fn older_key(title: &str) -> String {
+    format!("older:{title}")
+}
+
 impl Store {
+    /// Whether an administrator lets versions play that the title's newest release would end (`newest_only`).
+    pub fn older_allowed(&self, title: &str) -> Result<bool> {
+        let mut query = self.db.prepare_cached("SELECT value FROM settings WHERE key=?")?;
+        let value: Option<String> = query.query_row([older_key(title)], |row| row.get(0)).optional()?;
+        Ok(value.as_deref() == Some("1"))
+    }
+
+    pub fn allow_older(&mut self, title: &str, allow: bool) -> Result<()> {
+        let value = if allow { "1" } else { "0" };
+        self.db.execute("INSERT OR REPLACE INTO settings VALUES(?,?)", [&older_key(title), value])?;
+        Ok(())
+    }
+
     /// The message for every title, or with `title` that title's own message (else the one for every title).
     pub fn news(&self, title: Option<&str>) -> Result<String> {
         let mut query = self.db.prepare_cached("SELECT value FROM settings WHERE key=?")?;
