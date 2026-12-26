@@ -1,0 +1,24 @@
+# The self-update from the project's signed releases (warriorspy-update.timer). Runs as root: it installs a release
+# under /opt/warriorspy/releases with that release's install.sh, which restarts the service and goes back when the
+# health check fails. [update] in /etc/warriorspy/server.ini configures it (DEPLOY.md, Self-update).
+[Unit]
+Description=WarriorSpy self-update check
+After=network-online.target warriorspy.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+StateDirectory=warriorspy-update
+StateDirectoryMode=0700
+ExecStart=/opt/warriorspy/current/bin/warriorspy update /etc/warriorspy/server.ini
+# A restart waits for games over the relay ([update] relay_wait_hours, 6).
+TimeoutStartSec=8h
+Nice=10
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=true
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX

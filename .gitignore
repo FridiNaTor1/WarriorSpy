@@ -1,0 +1,17 @@
+/target/
+/fuzz/target/
+/fuzz/corpus/
+/fuzz/artifacts/
+/fuzz/coverage/
+/dist/
+__pycache__/
+*.pyc
+# never commit keys, databases or configurations of a real server
+*.key
+*.sqlite3
+*.sqlite3-journal
+server.ini
+# not part of the public repository
+/docs/CUTOVER.md
+/docs/ROADMAP-NOTES.md
+/tools

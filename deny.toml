@@ -1,0 +1,36 @@
+# cargo deny check: licences that go with MIT, known sources only, no crate twice without a reason.
+[graph]
+targets = ["x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl", "x86_64-unknown-linux-gnu"]
+
+[advisories]
+yanked = "deny"
+
+[licenses]
+allow = [
+    "MIT",
+    "MIT-0",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+    # The certificate list of webpki-roots.
+    "CDLA-Permissive-2.0",
+]
+private = { ignore = true }
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+deny = [
+    # One TLS library, one hash family, no OpenSSL.
+    "openssl",
+    "openssl-sys",
+    "native-tls",
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

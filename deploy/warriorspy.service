@@ -1,0 +1,53 @@
+# WarriorSpy: accounts, friends, lobbies, game lists, NAT negotiation, relay and cross-save.
+# Installed by install.sh: the program in /opt/warriorspy/current (a release folder), the configuration in
+# /etc/warriorspy/server.ini (root only, passed as a credential), the database and the account key in
+# /var/lib/warriorspy, the rotated log in /var/log/warriorspy.
+[Unit]
+Description=WarriorSpy multiplayer services
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=notify
+WatchdogSec=60
+DynamicUser=yes
+StateDirectory=warriorspy
+LogsDirectory=warriorspy
+WorkingDirectory=/var/lib/warriorspy
+LoadCredential=server.ini:/etc/warriorspy/server.ini
+ExecStart=/opt/warriorspy/current/bin/warriorspy run ${CREDENTIALS_DIRECTORY}/server.ini
+Restart=always
+RestartSec=5
+TimeoutStopSec=20
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RemoveIPC=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+SystemCallErrorNumber=EPERM
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_UNIX
+LimitNOFILE=8192
+MemoryMax=1G
+TasksMax=64
+
+[Install]
+WantedBy=multi-user.target

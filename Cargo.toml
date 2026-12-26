@@ -1,0 +1,38 @@
+[workspace]
+resolver = "3"
+members = ["crates/proto", "crates/client", "crates/server"]
+exclude = ["fuzz"]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2024"
+rust-version = "1.89"
+license = "MIT"
+repository = "https://github.com/FridiNaTor1/WarriorSpy"
+publish = false
+
+[workspace.dependencies]
+warriorspy-proto = { path = "crates/proto" }
+warriorspy-client = { path = "crates/client" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+await_holding_lock = "deny"
+dbg_macro = "deny"
+todo = "deny"
+unwrap_used = "warn"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+# A panic in one connection's task must not end the server.
+panic = "unwind"
+overflow-checks = true
+
+[profile.dev.package."*"]
+opt-level = 2
