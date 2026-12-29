@@ -7,7 +7,7 @@
 //! 404 for every `/admin` page.
 
 use super::http::{Request, Response, escape, quote};
-use super::pages::{self, Viewer, done, layout, problem};
+use super::pages::{self, Layout, csrf_field, done, problem};
 use super::{DAY, Page, Session, Site, Stop, token_matches};
 use crate::core::store::{Account, AdminEntry, Contradiction, Kept, Mark, Missing, Store};
 use crate::core::{clock, logging, random, rules};
@@ -53,10 +53,6 @@ fn rows(items: &[(&str, String)]) -> String {
     items.iter().map(|(name, value)| format!("<dt>{}</dt><dd>{}</dd>", escape(name), escape(value))).collect()
 }
 
-fn csrf_field(session: &Session) -> String {
-    format!(r#"<input type="hidden" name="csrf" value="{}">"#, session.csrf())
-}
-
 fn tags(account: &Account) -> String {
     let mut out = Vec::new();
     if account.admin {
@@ -69,8 +65,7 @@ fn tags(account: &Account) -> String {
 }
 
 fn admin_page(session: &Session, title: &str, body: &str, status: u16) -> Response {
-    let html = layout(title, body, Viewer::SignedIn(session), Some("/static/admin.js"));
-    Response { script: true, ..Response::html(status, html) }
+    Layout::new(title, Some(session)).at("/admin").status(status).script("admin.js").html(body)
 }
 
 fn log_table(entries: &[AdminEntry]) -> String {
@@ -97,8 +92,8 @@ fn log_table(entries: &[AdminEntry]) -> String {
         );
     }
     format!(
-        "<table><thead><tr><th>When</th><th>Admin</th><th>Action</th><th>Account</th><th>Detail</th></tr>\
-         </thead><tbody>{body}</tbody></table>"
+        "<div class=\"wide\"><table><thead><tr><th>When</th><th>Admin</th><th>Action</th><th>Account</th><th>Detail</th></tr>\
+         </thead><tbody>{body}</tbody></table></div>"
     )
 }
 
@@ -206,7 +201,7 @@ fn versions_card(session: &Session, titles: &Titles) -> String {
     }
     format!(
         r#"<section class="card" id="versions"><h2>Game versions</h2>
-<table><thead><tr><th>Game</th><th>Newest</th><th>Seen</th><th>Minimum</th><th>Older ones refused</th><th></th></tr></thead><tbody>{body}</tbody></table>
+<div class="wide"><table><thead><tr><th>Game</th><th>Newest</th><th>Seen</th><th>Minimum</th><th>Older ones refused</th><th></th></tr></thead><tbody>{body}</tbody></table></div>
 <p class="hint">When a release turns out bad, let older versions play until a good one is out. The minimum of the
 configuration counts all the same.</p></section>"#
     )
@@ -254,8 +249,8 @@ fn results_table(session: &Session, results: &[Kept]) -> String {
         return r#"<p class="hint">None.</p>"#.into();
     }
     format!(
-        "<table><thead><tr><th>When</th><th>Account</th><th>Board</th><th>Result</th><th>Game</th><th></th><th></th></tr>\
-         </thead><tbody>{body}</tbody></table>"
+        "<div class=\"wide\"><table><thead><tr><th>When</th><th>Account</th><th>Board</th><th>Result</th><th>Game</th><th></th><th></th></tr>\
+         </thead><tbody>{body}</tbody></table></div>"
     )
 }
 
@@ -281,8 +276,8 @@ fn contradicting_table(session: &Session, all: &[Contradiction]) -> String {
         return String::new();
     }
     format!(
-        "<table><thead><tr><th>Account</th><th>Contradicts results</th><th>Disputed by this account alone</th><th></th></tr>\
-         </thead><tbody>{body}</tbody></table>"
+        "<div class=\"wide\"><table><thead><tr><th>Account</th><th>Contradicts results</th><th>Disputed by this account alone</th><th></th></tr>\
+         </thead><tbody>{body}</tbody></table></div>"
     )
 }
 
@@ -305,8 +300,8 @@ fn missing_table(missing: &[Missing]) -> String {
         return r#"<p class="hint">None.</p>"#.into();
     }
     format!(
-        "<table><thead><tr><th>Board</th><th>Content</th><th>Times</th><th>First</th><th>Last</th></tr></thead>\
-         <tbody>{body}</tbody></table>"
+        "<div class=\"wide\"><table><thead><tr><th>Board</th><th>Content</th><th>Times</th><th>First</th><th>Last</th></tr></thead>\
+         <tbody>{body}</tbody></table></div>"
     )
 }
 
@@ -511,7 +506,7 @@ impl Site {
 <button>Search</button>
 </form>
 <p class="hint">{total} account{}{}.</p>
-<table><thead><tr><th>Number</th><th>Username</th><th>Created</th><th></th></tr></thead><tbody>{lines}</tbody></table>
+<div class="wide"><table><thead><tr><th>Number</th><th>Username</th><th>Created</th><th></th></tr></thead><tbody>{lines}</tbody></table></div>
 <p class="pages">{}</p>
 </section>
 <p><a href="/admin">Back to the admin page</a></p>"#,
@@ -586,7 +581,7 @@ impl Site {
                 .collect();
             board_card = format!(
                 r#"<section class="card" id="boards"><h2>Leaderboards</h2>
-<table><thead><tr><th>Board</th><th>Games</th><th>Rating</th></tr></thead><tbody>{lines}</tbody></table>
+<div class="wide"><table><thead><tr><th>Board</th><th>Games</th><th>Rating</th></tr></thead><tbody>{lines}</tbody></table></div>
 <div class="actions">{buttons}</div>
 <h3>Newest results</h3>{}
 <p class="hint">Older results are not kept one by one; the totals have them. What is removed cannot be handed in again.</p></section>"#,

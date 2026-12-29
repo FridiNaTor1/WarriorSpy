@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! TCP 29901: the encrypted account channel (one request per connection: registration, sign-in, news, cross-save,
-//! leaderboards and the operations of the titles' modules), and the original registration request, which only a LAN server accepts.
+//! leaderboards, what players do and the operations of the titles' modules), and the original registration request, which only a LAN server accepts.
 
 use crate::core::net::{self, read_array, read_exact};
 use crate::core::password::Letters;
@@ -9,9 +9,9 @@ use crate::core::store::device_id;
 use crate::core::versions::{Judged, Verdict, Version};
 use crate::core::{clock, logging, random, rules};
 use crate::server::Shared;
-use crate::services::{boards, cloud};
+use crate::services::{activity, boards, cloud};
 use crate::titles::{Access, Call, Title};
-use crate::{Error, Result};
+use crate::{Error, Result, lock};
 use std::io;
 use std::net::Ipv4Addr;
 use std::sync::Arc;
@@ -147,6 +147,7 @@ async fn answer(shared: &Arc<Shared>, ip: Ipv4Addr, request: &[u8]) -> std::resu
         op::END_KEY => return end_key(shared, &fields).await,
         op::WHERE => return places(shared, &fields),
         op::BOARD_RESULT | op::BOARD_READ => return boards::answer(shared, ip, op, &fields).await,
+        op::PLAYING..=op::AVATAR => return activity::answer(shared, ip, op, &fields).await,
         _ => return refuse(Status::BadRequest),
     };
     if fields.len() != versioned && (fields.len() != plain || op == op::KEY) {
@@ -285,7 +286,11 @@ async fn module(shared: &Arc<Shared>, ip: Ipv4Addr, op: u8, fields: &[&[u8]]) ->
             own = rest;
             let proof = proof(nick, secret).ok_or(Ok(Status::BadRequest))?;
             let checked = shared.signin.prove(ip.into(), &title.realm, proof, false).await.map_err(failed)?;
-            Some(checked.map_err(Ok)?.account)
+            let account = checked.map_err(Ok)?.account;
+            if !lock(&shared.activity_ops).take(account.id, 1.0) {
+                return Err(Ok(Status::Limited));
+            }
+            Some(account)
         }
     };
     let (title, fields) = (Arc::clone(title), own.iter().map(|field| field.to_vec()).collect::<Vec<_>>());

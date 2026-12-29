@@ -78,6 +78,8 @@ impl Session {
 
 /// One relayed game.
 struct Relay {
+    /// Titles with no override continue to share the original per-IP allowance.
+    pool: Option<Vec<u8>>,
     /// What the server checks each side's frames with.
     keys: [[u8; 32]; 2],
     /// The players' X25519 keys.
@@ -245,9 +247,9 @@ impl Negotiator {
         from: SocketAddrV4,
         now: Instant,
     ) {
-        if self.titles.get(title).is_none_or(|title| !title.services.relay) {
-            return;
-        }
+        let Some(game) = self.titles.get(title).filter(|game| game.services.relay) else { return };
+        let pool = game.relay_sessions_per_ip.map(|_| title.to_vec());
+        let limit = game.relay_sessions_per_ip.unwrap_or(self.limits.relay_sessions_per_ip);
         let session = tables.sessions.get_mut(&(title.to_vec(), cookie));
         let Some(session) = session.filter(|session| session.connected && session.expires >= now) else { return };
         // Only the address that negotiated this side may join.
@@ -275,11 +277,12 @@ impl Negotiator {
             return;
         };
         let of = |address: SocketAddrV4| {
-            let same = |relay: &&Relay| relay.addresses.iter().any(|known| known.ip() == address.ip());
+            let same =
+                |relay: &&Relay| relay.pool == pool && relay.addresses.iter().any(|known| known.ip() == address.ip());
             tables.relays.values().filter(same).count() as u64
         };
         if tables.relays.len() as u64 >= self.limits.relay_sessions
-            || [guest, host].into_iter().any(|address| of(address) >= self.limits.relay_sessions_per_ip)
+            || [guest, host].into_iter().any(|address| of(address) >= limit)
         {
             logging::refused((*from.ip()).into(), "relay", "session limit");
             return;
@@ -296,6 +299,7 @@ impl Negotiator {
         };
         let limits = &self.limits;
         let relay = Relay {
+            pool,
             keys: [random::bytes(), random::bytes()],
             publics: [guest_key, host_key],
             addresses: [guest, host],

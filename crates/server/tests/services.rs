@@ -96,6 +96,21 @@ fn a_player_sees_how_far_a_host_is() {
 }
 
 #[test]
+fn the_server_says_a_hosts_region_and_ping() {
+    let server = Server::start("[title:rerun]\nregion=North-1\nkey=TESTKEY");
+    let socket = server.endpoints.udp(server.endpoints.master).unwrap();
+    for ping in ["90000", "off"] {
+        let values = [("gamename", "rerun"), ("ws_region", "South"), ("ws_ping", ping)];
+        host(&socket, KEY, [1, 2, 3, 4], &values).unwrap();
+        let (found, _) = games(&server.endpoints, "rerun", KEY, &["ws_region", "ws_ping"]).unwrap();
+        let [(_, fields)] = found.as_slice() else { panic!("{found:?}") };
+        assert_eq!(fields[0], b"North-1");
+        assert!(ping != "off" || fields[1].is_empty(), "a host may hide it");
+        assert!(ping == "off" || parse_ping(&fields[1]).unwrap() < 30_000);
+    }
+}
+
+#[test]
 fn the_health_check_sees_every_service() {
     let mut server = Server::prepare("");
     let web = format!("http://127.0.0.1:{}/", server.web);

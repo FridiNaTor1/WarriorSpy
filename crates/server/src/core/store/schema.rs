@@ -26,6 +26,8 @@ fn added(db: &Connection) -> Result<Vec<String>> {
 
 /// How the names of the leaderboards' tables start.
 const BOARDS: &str = "title_board_";
+/// What else stays in the file when it goes back to the first server: who hid something finds it hidden afterwards.
+const KEPT: [&str; 4] = ["title_achievements", "title_avatars", "title_privacy", "title_rerun_profiles"];
 
 /// The tables both servers share.
 pub const SHARED: [&str; 7] = ["accounts", "sessions", "friends", "invites", "cloud", "settings", "admin_log"];
@@ -93,6 +95,9 @@ fn apply(db: &Transaction<'_>, found: i64) -> Result<()> {
         // title_names: former names, kept for their account.
         // title_played: time signed in, per account and title.
         // title_devices: device keys; id is the hash of the key.
+        // title_achievements: earned (Unix time, 0 not yet) and progress, per account and title.
+        // title_privacy: who may see what an account plays; friends when there is no row.
+        // title_avatars: the number of the picture chosen in a title; 1 when there is no row.
         // title_board_...: leaderboards (boards.rs). A result's replay is always empty yet.
         "CREATE TABLE IF NOT EXISTS sessions (
             id BLOB PRIMARY KEY, account INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
@@ -166,6 +171,15 @@ fn apply(db: &Transaction<'_>, found: i64) -> Result<()> {
         CREATE TABLE IF NOT EXISTS title_board_missing (
             title TEXT NOT NULL, board INTEGER NOT NULL, content TEXT NOT NULL, times INTEGER NOT NULL,
             first INTEGER NOT NULL, last INTEGER NOT NULL, PRIMARY KEY(title, board, content));
+        CREATE TABLE IF NOT EXISTS title_achievements (
+            account INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE, title TEXT NOT NULL,
+            achievement INTEGER NOT NULL, earned INTEGER NOT NULL, progress INTEGER NOT NULL,
+            parts BLOB NOT NULL DEFAULT x'', PRIMARY KEY(account, title, achievement)) WITHOUT ROWID;
+        CREATE TABLE IF NOT EXISTS title_privacy (
+            account INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE, audience TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS title_avatars (
+            account INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE, title TEXT NOT NULL,
+            avatar INTEGER NOT NULL, PRIMARY KEY(account, title)) WITHOUT ROWID;
         CREATE INDEX IF NOT EXISTS title_accounts_disabled ON accounts(id) WHERE disabled=1;
         CREATE TRIGGER IF NOT EXISTS title_accounts_stay BEFORE DELETE ON accounts
             BEGIN SELECT RAISE(ABORT, 'an account keeps its row: its number is never given again'); END;
@@ -181,13 +195,14 @@ fn apply(db: &Transaction<'_>, found: i64) -> Result<()> {
 }
 
 /// Removes this server's own tables, indexes and triggers, so the file is what the first server would have. Refuses
-/// while one of them holds rows, unless `force`. Leaderboards with rows stay: the first server ignores them, and they are
-/// there again when this server comes back.
+/// while one of them holds rows, unless `force`. Leaderboards, achievements,
+/// avatars, ReRun's profiles and privacy with rows stay: the first server ignores them, and they are there again when this server comes
+/// back.
 pub fn downgrade(db: &mut Connection, force: bool) -> Result<()> {
     let change = db.transaction()?;
     for table in added(&change)? {
         let rows: i64 = change.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| row.get(0))?;
-        if rows > 0 && table.starts_with(BOARDS) {
+        if rows > 0 && (table.starts_with(BOARDS) || KEPT.contains(&table.as_str())) {
             continue;
         }
         if rows > 0 && !force {
@@ -453,6 +468,17 @@ mod tests {
         migrate(&mut store.db).unwrap();
         assert_eq!(store.board("race", &example(), 0, View::From(1), 9).unwrap(), before);
         assert!(!store.hand_in("race", &example(), id, &new, 9, 5).unwrap());
+    }
+
+    #[test]
+    fn privacy_stays_through_a_downgrade() {
+        let mut store = test_store();
+        let verifier = Verifier::new(b"KEEPERPW1", scheme(4)).unwrap();
+        let id = store.create("race", "KEEPER", &verifier, Letters::AnyCase).unwrap().unwrap();
+        store.set_audience(id, crate::core::store::Audience::Nobody).unwrap();
+        downgrade(&mut store.db, true).unwrap();
+        migrate(&mut store.db).unwrap();
+        assert_eq!(store.audience(id).unwrap(), crate::core::store::Audience::Nobody);
     }
 
     #[test]

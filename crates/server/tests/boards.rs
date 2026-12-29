@@ -197,14 +197,14 @@ fn a_killed_server_loses_and_doubles_nothing() {
         if round > 0 {
             server.run();
         }
-        let stop = AtomicBool::new(false);
+        let (stop, answered) = (AtomicBool::new(false), AtomicU64::new(0));
         let shared = &server;
         let results: Vec<(u64, u64, u64)> = std::thread::scope(|scope| {
             let workers: Vec<_> = queues
                 .iter_mut()
                 .enumerate()
                 .map(|(n, queue)| {
-                    let (stop, player, first) = (&stop, &players[n], made[n]);
+                    let (stop, answered, player, first) = (&stop, &answered, &players[n], made[n]);
                     scope.spawn(move || {
                         let (mut next, mut lost, mut known) = (first, 0, 0);
                         while !stop.load(Ordering::Relaxed) {
@@ -217,6 +217,7 @@ fn a_killed_server_loses_and_doubles_nothing() {
                                     assert_eq!(reply.status, 0);
                                     known += u64::from(reply.text(0) == "0");
                                     queue.remove(0);
+                                    answered.fetch_add(1, Ordering::Relaxed);
                                 }
                                 Err(_) => {
                                     lost += 1;
@@ -228,7 +229,12 @@ fn a_killed_server_loses_and_doubles_nothing() {
                     })
                 })
                 .collect();
-            std::thread::sleep(Duration::from_millis(120 + 41 * round));
+            // However slow the machine is: some of each round count before the end comes.
+            let end = Instant::now() + Duration::from_secs(60);
+            while answered.load(Ordering::Relaxed) < 10 && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            std::thread::sleep(Duration::from_millis(41 * round));
             shared.signal("-KILL");
             std::thread::sleep(Duration::from_millis(30));
             stop.store(true, Ordering::Relaxed);

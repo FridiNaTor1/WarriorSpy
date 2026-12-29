@@ -159,7 +159,8 @@ pub fn form(text: &str) -> Option<HashMap<String, String>> {
     Some(out)
 }
 
-fn unquote(text: &str) -> String {
+/// A part of a URL as text.
+pub fn unquote(text: &str) -> String {
     let mut out = Vec::with_capacity(text.len());
     let mut rest = text.as_bytes();
     while let Some((&c, tail)) = rest.split_first() {

@@ -173,6 +173,7 @@ struct Shown {
     counted: Instant,
     /// Seconds counted for this connection so far.
     seconds: u64,
+    began: Instant,
 }
 
 impl Shown {
@@ -184,6 +185,72 @@ impl Shown {
         self.seconds += new;
         new
     }
+}
+
+/// What a player does in a game.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Doing {
+    Menus,
+    Lobby,
+    Match,
+}
+
+/// What a game says about its player from time to time (the account channel's PLAYING).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Playing {
+    pub doing: Doing,
+    /// Words of the game, for example `race`; the title knows their names.
+    pub mode: String,
+    pub place: String,
+}
+
+/// Seconds until a game that says nothing more is gone.
+pub const REPORT_LASTS: Duration = Duration::from_secs(150);
+
+/// The last thing a game said about its player.
+struct Report {
+    title: String,
+    playing: Playing,
+    seen: Instant,
+    began: Instant,
+    /// Play time counts from here on, while no connection of the title counts it.
+    counted: Instant,
+    /// Seconds counted so far.
+    seconds: u64,
+    /// The player appeared offline when its connection ended, and does so until it says otherwise.
+    hidden: bool,
+}
+
+impl Report {
+    fn lasts(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.seen) <= REPORT_LASTS
+    }
+
+    /// The whole seconds since the last call, `most` for the report in all. After a silence nobody knows whether
+    /// the player was there: that time does not count.
+    fn take(&mut self, now: Instant, most: u64) -> u64 {
+        if !self.lasts(now) {
+            self.counted = now;
+            return 0;
+        }
+        let passed = now.saturating_duration_since(self.counted).as_secs();
+        self.counted += Duration::from_secs(passed);
+        let new = passed.min(most.saturating_sub(self.seconds));
+        self.seconds += new;
+        new
+    }
+}
+
+/// What an account plays now in one title.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Now {
+    pub title: String,
+    pub playing: Playing,
+    /// The level's checksum, from games that name it so; 0 for none.
+    pub crc: u32,
+    pub seconds: u64,
+    /// The host of the open staging room it is in.
+    pub host: String,
 }
 
 /// Play time to add to the accounts' titles, until it is written down.
@@ -263,6 +330,8 @@ struct State {
     names: HashSet<(String, String)>,
     /// The connections of an account that show its presence, one per title.
     present: HashMap<i64, Vec<Shown>>,
+    /// What games said about their players, one per title.
+    reports: HashMap<i64, Vec<Report>>,
     /// Play time that is not in the database yet. Players come and go without a write each: after a restart all
     /// come at once, and a write takes the disk some milliseconds.
     played: PlayTimes,
@@ -283,6 +352,18 @@ struct SignedIn {
 }
 
 impl State {
+    fn report(&mut self, account: i64, title: &str) -> Option<&mut Report> {
+        self.reports.get_mut(&account)?.iter_mut().find(|report| report.title == title)
+    }
+
+    /// Whether other players may know that the account is here: no, when it appears offline in some game.
+    fn shows(&self, account: i64) -> bool {
+        let mut players = self.present.get(&account).into_iter().flatten();
+        let mut reports = self.reports.get(&account).into_iter().flatten();
+        players.all(|shown| self.players.get(&shown.connection).is_none_or(|player| player.visible))
+            && !reports.any(|report| report.hidden)
+    }
+
     fn to_room(&self, room: &Room, line: &str, except: Option<ConnectionId>) {
         for member in room.members.values().filter(|member| Some(member.connection) != except) {
             if let Some(player) = self.players.get(&member.connection) {
@@ -330,6 +411,8 @@ pub struct Seen {
 pub struct Viewer {
     pub connection: ConnectionId,
     pub title: String,
+    /// The title's players have avatars.
+    pub avatars: bool,
     pub nick: String,
     pub out: Outbox,
 }
@@ -424,15 +507,25 @@ impl Hub {
         };
         state.players.insert(id, player);
         if account != 0 {
+            let mut seconds = 0;
             // A second sign-in of the same account replaces the first one's presence.
             let shown = state.present.entry(account).or_default();
             match shown.iter_mut().find(|shown| shown.title == title.name) {
                 Some(shown) => shown.connection = id,
                 None => {
-                    shown.push(Shown { title: title.name.clone(), connection: id, counted: Instant::now(), seconds: 0 })
+                    let now = Instant::now();
+                    shown.push(Shown {
+                        title: title.name.clone(),
+                        connection: id,
+                        counted: now,
+                        seconds: 0,
+                        began: now,
+                    });
+                    // From here on the connection counts.
+                    seconds = state.report(account, &title.name).map_or(0, |report| report.take(now, self.most_played));
                 }
             }
-            add_play_time(&mut state.played, account, title.name.clone(), PlayTime::now(0));
+            add_play_time(&mut state.played, account, title.name.clone(), PlayTime::now(seconds));
             state.lists.remove(&account); // the new connection has no list yet
         }
         true
@@ -448,8 +541,10 @@ impl Hub {
     pub fn leave(&self, id: ConnectionId) -> Option<i64> {
         let mut guard = lock(&self.state);
         let state = &mut *guard;
+        let mut hidden = false;
         if let Some(player) = state.players.remove(&id) {
             state.names.remove(&(player.title.name.clone(), player.nick.to_lowercase()));
+            hidden = !player.visible;
         }
         let account = state.accounts.remove(&id)?;
         if let Some(connections) = state.signed_in.get_mut(&account) {
@@ -466,6 +561,10 @@ impl Hub {
             state.lists_waiting.remove(&account);
         }
         let seconds = ended.take(self.most_played);
+        if let Some(report) = state.report(account, &ended.title) {
+            report.counted = Instant::now();
+            report.hidden = hidden;
+        }
         add_play_time(&mut state.played, account, ended.title, PlayTime::now(seconds));
         Some(account)
     }
@@ -474,6 +573,11 @@ impl Hub {
     pub fn take_played(&self) -> PlayTimes {
         let mut guard = lock(&self.state);
         let state = &mut *guard;
+        let now = Instant::now();
+        state.reports.retain(|_, reports| {
+            reports.retain(|report| report.lasts(now));
+            !reports.is_empty()
+        });
         let mut played = std::mem::take(&mut state.played);
         for (&account, shown) in &mut state.present {
             for shown in shown {
@@ -494,9 +598,125 @@ impl Hub {
         }
     }
 
-    /// Whether an account is connected in a title. `also_hidden`: also when it appears offline.
-    pub fn connected(&self, title: &str, account: i64, also_hidden: bool) -> bool {
-        lock(&self.state).presence(account, title).is_some_and(|player| player.visible || also_hidden)
+    /// A game says what its player does; `None`: it ends. Between two reports the player played: only the server
+    /// measures that time, and it counts it once however many machines report.
+    pub fn play(&self, account: i64, title: &str, playing: Option<Playing>) {
+        self.play_at(account, title, playing, Instant::now());
+    }
+
+    fn play_at(&self, account: i64, title: &str, playing: Option<Playing>, now: Instant) {
+        let mut guard = lock(&self.state);
+        let state = &mut *guard;
+        let connected = state.presence(account, title).is_some();
+        let mut seconds = 0;
+        if let Some(report) = state.report(account, title) {
+            if connected {
+                report.counted = now;
+            } else {
+                seconds = report.take(now, self.most_played);
+            }
+        }
+        let reports = state.reports.entry(account).or_default();
+        let known = reports.iter().position(|report| report.title == title);
+        let begins = playing.is_some() && known.is_none();
+        match (playing, known) {
+            (Some(playing), Some(at)) if reports[at].lasts(now) => {
+                (reports[at].playing, reports[at].seen) = (playing, now);
+            }
+            (Some(playing), known) => {
+                let old = known.map(|at| reports.swap_remove(at));
+                let (title, hidden) = (title.to_owned(), old.is_some_and(|old| old.hidden));
+                reports.push(Report { title, playing, seen: now, began: now, counted: now, seconds: 0, hidden });
+            }
+            (None, known) => {
+                known.map(|at| reports.swap_remove(at));
+            }
+        }
+        if reports.is_empty() {
+            state.reports.remove(&account);
+        }
+        if seconds > 0 || begins {
+            add_play_time(&mut state.played, account, title.into(), PlayTime::now(seconds));
+        }
+    }
+
+    /// What an account plays now, the game that began last first. `also_hidden`: also when it appears offline.
+    pub fn now(&self, account: i64, also_hidden: bool) -> Vec<Now> {
+        self.now_at(account, also_hidden, Instant::now())
+    }
+
+    fn now_at(&self, account: i64, also_hidden: bool, now: Instant) -> Vec<Now> {
+        let state = lock(&self.state);
+        if !also_hidden && !state.shows(account) {
+            return Vec::new();
+        }
+        let since = |began: Instant| now.saturating_duration_since(began).as_secs();
+        let reports = state.reports.get(&account).into_iter().flatten().filter(|report| report.lasts(now));
+        let mut all: Vec<Now> = reports
+            .map(|report| Now {
+                title: report.title.clone(),
+                playing: report.playing.clone(),
+                crc: 0,
+                seconds: since(report.began),
+                host: String::new(),
+            })
+            .collect();
+        for shown in state.present.get(&account).into_iter().flatten() {
+            let Some(player) = state.players.get(&shown.connection) else { continue };
+            let room = player.staging().and_then(|room| state.rooms.get(room)).filter(|room| room.password.is_none());
+            let host = room.and_then(Room::host).map_or_else(String::new, |host| host.nick.clone());
+            if let Some(known) = all.iter_mut().find(|known| known.title == shown.title) {
+                known.seconds = known.seconds.max(since(shown.began));
+                known.host = host;
+                continue;
+            }
+            let doing = match player.activity() {
+                3 => Doing::Match,
+                2 => Doing::Lobby,
+                _ => Doing::Menus,
+            };
+            all.push(Now {
+                title: shown.title.clone(),
+                playing: Playing { doing, mode: String::new(), place: String::new() },
+                crc: if doing == Doing::Match { player.crc } else { 0 },
+                seconds: since(shown.began),
+                host,
+            });
+        }
+        all.sort_by(|one, two| (one.seconds, &one.title).cmp(&(two.seconds, &two.title)));
+        all
+    }
+
+    /// The players of a title who do not appear offline: the accounts, and how many guests there are.
+    pub fn players(&self, title: &str) -> (BTreeSet<i64>, usize) {
+        let (state, now) = (lock(&self.state), Instant::now());
+        let here = state.players.values().filter(|player| player.title.name == title && player.visible);
+        let guests = here.clone().filter(|player| player.account == 0).count();
+        let connected = here.map(|player| player.account).filter(|&account| account != 0);
+        let reported = state
+            .reports
+            .iter()
+            .filter(|(_, reports)| reports.iter().any(|report| report.title == title && report.lasts(now)));
+        let accounts = connected.chain(reported.map(|(&account, _)| account)).filter(|&account| state.shows(account));
+        (accounts.collect(), guests)
+    }
+
+    /// The staging rooms of a title whose players say that they are in a mission.
+    pub fn matches(&self, title: &str) -> usize {
+        let state = lock(&self.state);
+        let playing = state.players.values().filter(|player| player.title.name == title && player.mission);
+        playing.filter_map(Player::staging).collect::<HashSet<_>>().len()
+    }
+
+    /// The names of a title's players who have a staging room of their own, in small letters: a host's report can
+    /// claim any name.
+    pub fn hosts(&self, title: &str) -> HashSet<String> {
+        let state = lock(&self.state);
+        let host = |(name, room): (&String, &Room)| {
+            let player = state.players.get(&room.host()?.connection)?;
+            (player.title.name == title && *name != player.title.lobby()).then(|| player.nick.to_lowercase())
+        };
+        state.rooms.iter().filter_map(host).collect()
     }
 
     /// The name an account is connected with in a title. After a change of the name it is the former one until the
@@ -678,9 +898,14 @@ impl Hub {
     }
 
     pub fn tell(&self, id: ConnectionId, told: Told) {
-        if let Some(player) = lock(&self.state).players.get_mut(&id) {
-            (player.mission, player.crc, player.voice, player.visible) =
-                (told.mission, told.crc, told.voice, told.visible);
+        let mut guard = lock(&self.state);
+        let state = &mut *guard;
+        let Some(player) = state.players.get_mut(&id) else { return };
+        (player.mission, player.crc, player.voice, player.visible) = (told.mission, told.crc, told.voice, told.visible);
+        let (account, title) = (player.account, Arc::clone(&player.title));
+        // From here on the connection says it.
+        if let Some(report) = state.report(account, &title.name) {
+            report.hidden = false;
         }
     }
 
@@ -709,6 +934,7 @@ impl Hub {
             .map(|(connection, player)| Viewer {
                 connection,
                 title: player.title.name.clone(),
+                avatars: player.title.module.about().avatars,
                 nick: player.nick.clone(),
                 out: player.out.clone(),
             })
@@ -786,7 +1012,10 @@ impl Hub {
 
     /// Ends every game connection of an account; how many there were.
     pub fn close_account(&self, account: i64) -> usize {
-        let connections = lock(&self.state).signed_in.get(&account).cloned().unwrap_or_default();
+        let mut state = lock(&self.state);
+        state.reports.remove(&account);
+        let connections = state.signed_in.get(&account).cloned().unwrap_or_default();
+        drop(state);
         for open in &connections {
             open.out.close();
         }
@@ -885,6 +1114,90 @@ pub mod tests {
         assert_eq!(taken(), [played("one", 100)]);
     }
 
+    fn playing(doing: Doing, place: &str) -> Option<Playing> {
+        Some(Playing { doing, mode: "race".into(), place: place.into() })
+    }
+
+    #[test]
+    fn reports_are_presence_and_play_time() {
+        let hub = Hub::new(&Limits { played_seconds: 1000, ..Limits::default() });
+        let taken = || -> u64 { hub.take_played().values().map(|time| time.seconds).sum() };
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        hub.play_at(7, "one", playing(Doing::Menus, ""), at(0));
+        assert_eq!(hub.take_played().len(), 1, "a start is noted at once");
+        // Many reports are no more time than passed, whoever sends them.
+        for second in 1..=50 {
+            hub.play_at(7, "one", playing(Doing::Match, "a"), at(second));
+        }
+        hub.play_at(7, "one", playing(Doing::Match, "b"), at(110));
+        assert_eq!(taken(), 110);
+        let now = hub.now_at(7, false, at(150));
+        assert_eq!((now.len(), now[0].seconds, now[0].playing.place.as_str()), (1, 150, "b"));
+        assert_eq!((hub.players("one").0.len(), hub.players("two").0.len()), (1, 0));
+        // It says nothing more: gone, and the silence is not play time.
+        assert!(hub.now_at(7, true, at(261)).is_empty());
+        hub.play_at(7, "one", playing(Doing::Lobby, ""), at(400));
+        assert_eq!((taken(), hub.now_at(7, false, at(410))[0].seconds), (0, 10));
+        hub.play_at(7, "one", None, at(430));
+        assert_eq!(taken(), 30);
+        assert!(hub.now_at(7, true, at(430)).is_empty());
+        hub.play_at(7, "one", None, at(431));
+        assert!(hub.take_played().is_empty() && lock(&hub.state).reports.is_empty());
+        // A game that nobody turned off counts up to the limit.
+        for minute in 0..60 {
+            hub.play_at(7, "one", playing(Doing::Menus, ""), at(1000 + 60 * minute));
+        }
+        assert_eq!(taken(), 1000);
+        hub.close_account(7);
+        assert!(hub.now_at(7, true, at(1000 + 60 * 59)).is_empty());
+    }
+
+    #[test]
+    fn a_connection_and_reports_are_one_time() {
+        let hub = hub();
+        let taken = || -> u64 { hub.take_played().values().map(|time| time.seconds).sum() };
+        hub.play(7, "one", playing(Doing::Menus, ""));
+        lock(&hub.state).report(7, "one").unwrap().counted -= Duration::from_secs(20);
+        let one = player(&hub, "one", "Alpha", 7);
+        assert_eq!(taken(), 20);
+        turn_back(&hub, 7, 30);
+        lock(&hub.state).report(7, "one").unwrap().counted -= Duration::from_secs(30);
+        hub.play(7, "one", playing(Doing::Match, "a"));
+        assert_eq!(taken(), 30);
+        let now = hub.now(7, false);
+        assert_eq!((now.len(), now[0].playing.doing), (1, Doing::Match));
+        assert_eq!(hub.players("one").0.len(), 1);
+        // Who appears offline does so in what the game reports, too.
+        hub.tell(one, Told { mission: true, crc: 5, voice: false, visible: false });
+        assert!(hub.now(7, false).is_empty() && hub.players("one").0.is_empty());
+        assert_eq!(hub.now(7, true).len(), 1);
+        hub.leave(one);
+        assert!(hub.now(7, false).is_empty() && hub.players("one").0.is_empty(), "still");
+        hub.play(7, "one", playing(Doing::Match, "a"));
+        assert_eq!(taken(), 0);
+    }
+
+    #[test]
+    fn what_a_connection_alone_tells() {
+        let hub = hub();
+        let one = player(&hub, "one", "Alpha", 7);
+        player(&hub, "one", "Guest1", 0);
+        assert_eq!(hub.now(7, false)[0].playing.doing, Doing::Menus);
+        hub.join(one, "#GSP!one!Mabc", "", false, 9).unwrap();
+        assert_eq!(hub.now(7, false)[0].playing.doing, Doing::Lobby);
+        hub.tell(one, Told { mission: true, crc: 5, voice: false, visible: true });
+        let now = &hub.now(7, false)[0];
+        assert_eq!((now.playing.doing, now.crc, now.host.as_str(), hub.matches("one")), (Doing::Match, 5, "Alpha", 1));
+        let (accounts, guests) = hub.players("one");
+        assert_eq!((accounts.len(), guests), (1, 1));
+        let guest = player(&hub, "one", "Bravo", 8);
+        hub.join(guest, "#GSP!one!Mabc", "", false, 9).unwrap();
+        assert!(hub.hosts("one") == ["alpha".to_owned()].into() && hub.hosts("two").is_empty());
+        hub.set_password(one, "#GSP!one!Mabc", Some("x"));
+        assert_eq!(hub.now(7, false)[0].host, "", "a private room is nobody's business");
+    }
+
     #[test]
     fn lists_that_change_all_the_time_wait_for_each_other() {
         let hub = hub();
@@ -906,7 +1219,7 @@ pub mod tests {
         assert_eq!(hub.name_in("one", 7).as_deref(), Some("Alpha"));
         let _new = player(&hub, "one", "Bravo", 7);
         assert_eq!(hub.leave(old), None);
-        assert!(hub.connected("one", 7, false));
+        assert_eq!(hub.now(7, false).len(), 1);
         assert_eq!(hub.name_in("one", 7).as_deref(), Some("Bravo"));
         assert_eq!(hub.name_in("two", 7), None);
     }

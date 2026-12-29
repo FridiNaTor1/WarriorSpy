@@ -79,6 +79,31 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Whether one of the two refuses the other.
+    pub fn blocked(&self, account: i64, other: i64) -> Result<bool> {
+        Ok(self.relation(account, other)? == BLOCK || self.relation(other, account)? == BLOCK)
+    }
+
+    /// The players an account refuses, by name.
+    pub fn refused_by(&self, account: i64) -> Result<Vec<(i64, String)>> {
+        let mut query = self.db.prepare_cached(
+            "SELECT a.id, a.nick FROM friends f JOIN accounts a ON a.id = f.other \
+             WHERE f.account=? AND f.state=? ORDER BY a.nick",
+        )?;
+        let rows = query.query_map([account, BLOCK], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Takes a refusal back; false when there was none.
+    pub fn unblock(&mut self, account: i64, other: i64) -> Result<bool> {
+        let sql = "DELETE FROM friends WHERE account=? AND other=? AND state=?";
+        Ok(self.db.execute(sql, [account, other, BLOCK])? > 0)
+    }
+
+    pub fn are_friends(&self, account: i64, other: i64) -> Result<bool> {
+        Ok(self.relation(account, other)? == FRIEND)
+    }
+
     /// The accounts whose list shows `account`.
     pub fn watchers(&self, account: i64) -> Result<Vec<i64>> {
         let mut query = self.db.prepare_cached(

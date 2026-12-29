@@ -7,14 +7,17 @@ What a game can use, each part by itself:
 
 - **Accounts** on an encrypted channel, with one website for every game that shares them
 - **Friends**: requests, who is online, game invites
-- **Chat**: a lobby and staging rooms (the original GameSpy Peer protocol, so ports keep their own menus)
+- **Chat**: a lobby and staging rooms (the protocol the original games speak, so ports keep their own menus)
 - **Game list** with host reports (QR2 and the original master list)
 - **NAT negotiation**, UPnP ports, and an **encrypted relay** for players whose routers cannot be punched
 - **Cross-save**: one profile per account, the same on every platform
 - **Leaderboards**: a game hands in results, the server adds up and ranks; a few lines of configuration describe them
+- **What players do**: playing now, play time and achievements, shown to friends, to everybody or to nobody, as each
+  player chooses
 - **News** in the menus, restart warnings, and a **version gate**
 
-Around it: a website (rename, password), an administrator's panel, limits against abuse, a health check, numbers for
+Around it: a website (the games with their open matches, a page for each player, friends, the account), an
+administrator's panel, limits against abuse, a health check, numbers for
 Prometheus, and signed self-updates that go back by themselves when something is wrong.
 
 The first game is *Full Spectrum Warrior*, whose port has used this service since its first (Python) version. This
@@ -65,9 +68,10 @@ cargo deny check
 cargo +nightly fuzz run packets                       # also: text, services
 ```
 
-`crates/client/examples/load.rs` is the load test, `browse.rs` the one of the game list with its measured hosts. Each says
-at its top how to run it.
+`crates/client/examples/demo.rs` fills a private server with made-up players for a look at the website. `load.rs` there
+is the load test, `browse.rs` the one of the game list with its measured hosts. Each says at its top how to run it.
 
 ## Licence
 
-MIT, see [LICENSE](LICENSE). GameSpy is a trademark of its owner; this project is not connected to it.
+MIT, see [LICENSE](LICENSE). The pictures of achievements in `crates/server/static/achievements` are not under it: they
+belong to the owners of the games.

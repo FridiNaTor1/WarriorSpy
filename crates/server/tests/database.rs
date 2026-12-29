@@ -7,7 +7,7 @@ mod common;
 use common::{Server, TITLE, run, text};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use warriorspy_client::Channel;
 use warriorspy_proto::channel::{Status, op};
 
@@ -127,7 +127,13 @@ fn nothing_that_was_confirmed_is_lost_when_the_server_is_killed() {
                 })
             })
             .collect();
-        std::thread::sleep(Duration::from_millis(150 + 37 * round as u64));
+        // However slow the machine is: some of each round are confirmed, and the work goes on when the end comes.
+        let end = Instant::now() + Duration::from_secs(60);
+        while confirmed.lock().unwrap().iter().filter(|(_, of)| *of == round).count() < 5 {
+            assert!(Instant::now() < end, "round {round}: not five accounts in a minute\n{}", server.log());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(Duration::from_millis(37 * round as u64));
         server.kill();
         stop.store(true, Ordering::Relaxed);
         workers.into_iter().for_each(|worker| worker.join().unwrap());

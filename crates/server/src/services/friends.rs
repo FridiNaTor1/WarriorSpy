@@ -10,15 +10,17 @@
 //! PRESENCE <mission 0|1> <crc> <voice 0|1> <visible 0|1>
 //! ```
 //!
-//! Replies are `:s 822 <nick> <op> <status> <id>`, entries `:s 820 <nick> <id> <name> <flags> <activity> <crc>`. The
-//! whole list is sent again whenever an entry changes. An accepted invite gives `:s 823 <nick> <id> <host> ~<token>`:
+//! Replies are `:s 822 <nick> <op> <status> <id>`, entries `:s 820 <nick> <id> <name> <flags> <activity> <crc>`. In a
+//! title with avatars (`core/store/avatars.rs`) the friend's follows as one more word. The whole list is sent again
+//! whenever an entry changes. An accepted invite gives `:s 823 <nick> <id> <host> ~<token>`:
 //! `JOIN <room> ~<token>` admits the invited player, also into a private room.
 
 use crate::Result;
 use crate::core::random;
 use crate::core::rules;
-use crate::core::store::{Db, Relation, RequestResult, Store};
-use crate::services::hub::{ConnectionId, Hub, Told};
+use crate::core::store::avatars::FIRST;
+use crate::core::store::{Audience, Db, Relation, RequestResult, Store};
+use crate::services::hub::{ConnectionId, Hub, Seen, Told};
 use crate::titles::Title;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
@@ -84,6 +86,7 @@ pub fn push(store: &mut Store, hub: &Hub, account: i64, send: Send) -> Result<()
         .map(|invite| (invite.from, invite.room.as_str()))
         .collect();
     for viewer in viewers {
+        let avatars = if viewer.avatars { Some(store.listed_avatars(account, &viewer.title)?) } else { None };
         let mut lines = Vec::with_capacity(friends.len() + 1);
         for (id, name, relation) in &friends {
             let (mut name, mut flags, mut activity, mut crc) = (name.clone(), 0, 0, 0);
@@ -93,7 +96,10 @@ pub fn push(store: &mut Store, hub: &Hub, account: i64, send: Send) -> Result<()
                 Relation::Friend => {
                     // A renamed player's rooms have the name of the sign-in, and a game looks for them by it.
                     name = hub.name_in(&viewer.title, *id).unwrap_or(name);
-                    let seen = hub.see(&viewer.title, *id);
+                    let mut seen = hub.see(&viewer.title, *id);
+                    if seen.online && store.audience(*id)? == Audience::Nobody {
+                        seen = Seen { online: true, ..Seen::default() };
+                    }
                     if seen.online {
                         flags |= ONLINE;
                         (activity, crc) = (seen.activity, seen.crc);
@@ -112,7 +118,11 @@ pub fn push(store: &mut Store, hub: &Hub, account: i64, send: Send) -> Result<()
                     }
                 }
             }
-            lines.push(format!(":s 820 {} {id} {name} {flags} {activity} {crc}", viewer.nick));
+            let mut line = format!(":s 820 {} {id} {name} {flags} {activity} {crc}", viewer.nick);
+            if let Some(avatars) = &avatars {
+                line += &format!(" {}", avatars.get(id).unwrap_or(&FIRST));
+            }
+            lines.push(line);
         }
         lines.push(format!(":s 821 {} :End", viewer.nick));
         if hub.new_list(viewer.connection, &lines) || send == Send::Always {

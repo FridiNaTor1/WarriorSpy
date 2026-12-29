@@ -176,11 +176,13 @@ impl Gate {
         self.older.store(allow, Ordering::Relaxed);
     }
 
-    /// The releases that are demanded, each with the time from which on older games are refused. None when the
-    /// newest version was set by hand (`latest`): it has no such time.
+    /// The releases that are demanded, each with the time from which on older games are refused. A newest version that
+    /// was set by hand (`latest`) has no such time: it is demanded only where there is no time for the update.
     fn demands(&self) -> Vec<Release> {
-        let counts = !self.older_allowed() && self.fixed_latest.is_none();
-        let Some(NewestOnly { grace }) = self.newest_only.filter(|_| counts) else { return Vec::new() };
+        let Some(NewestOnly { grace }) = self.newest_only.filter(|_| !self.older_allowed()) else { return Vec::new() };
+        if let Some(version) = self.fixed_latest {
+            return if grace == 0 { vec![Release { version, since: 0 }] } else { Vec::new() };
+        }
         let ends = |release: Release| Release { since: release.since.saturating_add(grace), ..release };
         self.known().releases.into_iter().map(ends).collect()
     }
@@ -221,6 +223,7 @@ impl std::fmt::Display for Gate {
         let latest = self.latest().map_or("unknown".into(), |latest| latest.to_string());
         write!(f, "minimum {}, newest release {latest}", self.minimum)?;
         match self.refuses_from() {
+            Some(0) => write!(f, ", older ones refused"),
             Some(from) => write!(f, ", older ones refused from {}", clock::stamp(from)),
             None if self.newest_only.is_none() || self.fixed_latest.is_some() => Ok(()),
             None if self.older_allowed() => write!(f, ", older ones allowed by an admin"),
@@ -375,10 +378,14 @@ mod tests {
         // The newest one was taken back.
         std::fs::write(&path, r#"{"latest": "0.5.1", "releases": [{"version": "0.5.1", "since": 10000}]}"#).unwrap();
         assert_eq!(judged("0.5.1", 99_999), (Verdict::Current, None, None));
-        // A version set by hand is announced, no more.
-        let fixed = Gate::new(v("0"), Some(v("0.7")), path.to_str().unwrap(), Some(NewestOnly { grace: 0 }));
-        assert_eq!(fixed.judge(Some("0.5"), 99_999).left, None);
-        assert_eq!(fixed.judge(Some("0.5"), 99_999).verdict, Verdict::Outdated);
+        // A version set by hand is announced, no more, unless there is no time for the update.
+        let fixed = |grace| {
+            let gate = Gate::new(v("0"), Some(v("0.7")), path.to_str().unwrap(), Some(NewestOnly { grace }));
+            let judged = gate.judge(Some("0.5"), 99_999);
+            (judged.verdict, judged.left)
+        };
+        assert_eq!(fixed(3600), (Verdict::Outdated, None));
+        assert_eq!(fixed(0), (Verdict::Refused, Some(0)));
     }
 
     #[test]

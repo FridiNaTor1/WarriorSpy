@@ -6,7 +6,9 @@
 //! together, and a slow disk never holds up the network threads.
 
 mod accounts;
+pub mod achievements;
 mod admin;
+pub mod avatars;
 mod boards;
 mod cloud;
 mod devices;
@@ -17,6 +19,7 @@ mod played;
 pub mod schema;
 
 pub use accounts::{Account, WebSession};
+pub use achievements::Audience;
 pub use admin::{AdminEntry, DEFAULT_NEWS};
 pub use boards::{Contradiction, Digest, Kept, Line, Mark, Missing, NewResult, Size, View};
 pub use cloud::{CloudInfo, pack, unpack};

@@ -101,7 +101,7 @@ The first field of every request is the title's name. After the reply the server
 | 5 | full | no room for more accounts or saves, or the server cannot store anything now |
 | 6 | disabled | the server does not know the title, or the title does not use the service |
 | 7 | too large | the save is over the limit |
-| 8 | empty | there is no save |
+| 8 | empty | there is no save, or no such player to see |
 | 9 | suspended | an administrator disabled the account |
 | 10 | update required | fields: newest version (may be empty), oldest version allowed |
 | 11 | implausible | a leaderboard result that no game can have: do not send it again |
@@ -123,6 +123,7 @@ If a limit on connections or handshakes was hit, the server closes the connectio
 | 9 give a key back | device key | |
 | 10 where | version | see [Where the services are](#where-the-services-are) |
 | 11 and 12 | | [leaderboards](#leaderboards) |
+| 13 to 17 | | [what players do](#what-players-do) |
 | 128 to 255 | the title's own | the title's own |
 
 - A **name** has 1 to 30 characters: letters, digits and ``_[]`^{}|-``. It is shown as it was typed when it was chosen;
@@ -324,6 +325,55 @@ rating the one who had it first is ahead, so no two share a rank. The names are 
 
 Defaults: 60 results an hour for an account, two requests to read a second and twenty at once (status 4).
 
+## What players do
+
+Presence, play time, achievements, and what friends play. The fields after title, name and password (or no name and a
+device key):
+
+| Operation | Fields | Reply after OK |
+|---|---|---|
+| 13 playing | state, mode, place | seconds until the next report |
+| 14 achievements | none to read; or records, and if wanted their parts | records |
+| 15 player | account number, or empty for the own | a card, then records |
+| 16 friends | the first one to send, from 0 | how many friends there are, then up to 16 cards |
+| 17 privacy | none to ask; or `friends`, `everybody`, `nobody` | what counts now |
+| 18 avatar | none to ask; or a number from 1 to 255 | the own number, then those of the friends list |
+
+Two requests a second and twenty at once for an account (status 4). `crates/client/c/warriorspy.h` makes these requests
+and reads the answers in C and C++, `crates/client/src/activity.rs` in Rust.
+
+**Playing.** Only with a device key. The state is 0 when the game ends, 1 in its menus, 2 in a lobby, 3 in a match, also in
+one without the network. Mode and place are words of the game, at most 32 letters, digits, `_` and `-`, or empty; the
+title's module knows their names for people. A game sends one at every change and otherwise as often as the reply says (60
+seconds). After 150 seconds without one the player is gone.
+
+- Between two reports the player has played: the server measures that time by its own clock and never takes one from
+  the game. A longer silence does not count. Several machines of one account, or a chat connection beside the reports,
+  are one time.
+- A game that sends nothing is there as long as its chat connection is, with the state and mission of `PRESENCE`.
+- Who appears offline there (`PRESENCE`, the last number 0) does so in everything here.
+- After status 2 the key does not count any more: ask no more until the player signs in again.
+
+**Achievements.** A record has 13 bytes in network order: the number, the time it was earned (8 bytes, Unix seconds, 0
+until then), the progress (4 bytes). A field holds up to 19. Merging loses nothing: the earliest time and the greatest
+progress count. One wrong record, and nothing is changed. A time from more than a day ahead becomes the present one. The
+parts are the sets of bits of all achievements that have some, one after the other; they are united. The server believes
+the game: whoever changes theirs can claim what they like, so nothing but show may depend on it.
+
+**A card** has 11 fields: account number, name, state (`offline`, `menus`, `lobby`, `match`, or `hidden`: the player shows
+nothing, and the other fields are empty), title that is played now, its label, mode, place, seconds since it began, and of
+the asking title the seconds played, when last (Unix time) and how many achievements are earned. Friends who play come
+first, then by name.
+
+Status 8 is the answer for a number that nobody has and for a player who does not show it.
+
+**Avatars.** A title whose module says so (`avatars`; the others answer status 6) keeps one number for each account: which
+of the game's pictures the player chose. The server has no pictures and does not know which numbers do: a game shows its
+picture 1 for a number it does not know. A field that is no number from 1 to 255 sets 1 and is no error. After the own
+number come fields of up to 28 records of 9 bytes: account (8 bytes, network order) and number, for the friends and for
+who asks to become one, but only where it is not 1. The same number stands in the [friends list](#friends). Only games of
+the same title get it; the website never shows it.
+
 ## Chat
 
 TCP 6667. GameSpy's Peer protocol: an IRC dialect behind a cipher. The cipher hides nothing (its key is in every
@@ -424,6 +474,9 @@ FLAGS and CRC are decimal, unsigned 32 bits. ACTIVITY: 0 the menus, 1 the lobby,
 what the friend's game told with `PRESENCE`, for example to name the mission. A friend who plays another title is
 online and no more.
 
+In a title with [avatars](#what-players-do) one more word follows the CRC, the friend's number from 1 to 255; it is 1 for
+somebody who has not answered your request. Other titles get the line as above.
+
 | Line | |
 |---|---|
 | `FRIEND ADD NAME` | a request; when the other one has already asked, you are friends at once |
@@ -523,6 +576,7 @@ A key that the host did not report has an empty value. The server fills these ke
 | Key | Value |
 |---|---|
 | `ws_ping` | the round trip between the host and this server in milliseconds, a decimal number, rounded up. Empty: not measured (yet), or the host does not want it known. Take the text up to the first space; more may follow |
+| `ws_region` | the region that the server's configuration names for the title's directory and relay; may be empty |
 
 A server that does not know a `ws_` key leaves it empty, like any key it does not know.
 
@@ -761,3 +815,25 @@ The digest of a leaderboard result, session 16 times 0x07, board `12`, columns `
 ```
 605dcb04db7ccdba
 ```
+
+## ReRun achievements
+
+On the account channel for title `rerun`, operation 128 reads and 129 merges the same records as
+[operation 14](#what-players-do). Both require title, name and password
+(or title, empty name and device key). Merge takes one more binary field containing up to 16 distinct records.
+Both return OK and one binary field with the resulting records in ID order. Each record is 13 bytes in network order.
+The first byte is the achievement ID (0 through 15), then eight bytes of Unix seconds (nonnegative, zero until earned),
+then four bytes of unsigned progress. The earliest nonzero date and greatest progress win independently.
+A malformed batch changes nothing. Omitting an achievement leaves it in place.
+
+An optional second binary field of 70 bytes preserves the distinct wins counted by the profile. Each included ID merges
+its own bits by union. The reply omits this field when all bits are zero. IDs 0, 2, 3, 4 and 6 use five bytes apiece
+at offsets 0, 5, 10, 15 and 65. ID 5 uses 45 bytes at offset 20. In each range bit zero is the low bit of the first byte.
+Index = driver × 36 + mode × 12 + world × 3 + arena, all zero-based. Driver is zero except for ID 5. Modes in order
+are flags, race and smacks. The client settles newly completed sets and sends the resulting date and count.
+
+Operation 130 merges ReRun profile progress. After the same authentication fields it takes one 148-byte field.
+Success returns one field of the same size. Each set bit is a win or unlocked item, merged by union per account.
+The 37 unsigned 32-bit words in network order are arena unlocks for flags, race and smacks, weapon, character and
+look unlocks, films, then wins for ten drivers in order, three modes per driver in the same order. A zero field
+reads progress without adding to it. Names, preferences, difficulty and rules stay local.

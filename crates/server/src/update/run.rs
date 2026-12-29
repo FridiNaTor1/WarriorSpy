@@ -639,10 +639,14 @@ mod tests {
         used(&settings, 1);
         std::thread::scope(|threads| {
             let waiting = threads.spawn(|| countdown(&settings, false).wait_for_relays(&mut || true).unwrap());
-            std::thread::sleep(Duration::from_millis(200));
-            assert!(restart.relays_open(now()) && restart.ahead().is_some() && restart.seconds(now()).is_none());
-            std::thread::sleep(Duration::from_millis(1000));
-            assert!(!restart.relays_open(now()));
+            while restart.ahead().is_none() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(restart.relays_open(now()) && restart.seconds(now()).is_none());
+            while restart.relays_open(now()) {
+                assert!(!waiting.is_finished(), "it took new ones to the end");
+                std::thread::sleep(Duration::from_millis(5));
+            }
             assert_eq!(waiting.join().unwrap(), Waited::Yes);
         });
         // The last game ends.

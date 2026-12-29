@@ -8,6 +8,7 @@ use crate::core::net::{read_array, read_exact, write_all};
 use crate::core::random;
 use crate::server::Shared;
 use crate::services::udp::{self, Gate};
+use crate::titles::about::OpenGame;
 use crate::titles::{Title, Titles};
 use crate::{Result, lock};
 use std::collections::{HashMap, HashSet};
@@ -127,8 +128,8 @@ impl Listing {
         self.info.get(qr2::PING).is_some_and(|value| value == b"off")
     }
 
-    fn known(&self) -> Known {
-        Known { ping: self.trips.ping().filter(|_| !self.hides_ping()) }
+    fn known(&self) -> Known<'_> {
+        Known { ping: self.trips.ping().filter(|_| !self.hides_ping()), region: &self.title.region }
     }
 }
 
@@ -147,6 +148,26 @@ struct Tables {
     pending: HashMap<SocketAddrV4, Pending>,
     hosts: HashMap<SocketAddrV4, Listing>,
     order: u64,
+}
+
+impl Tables {
+    /// The listings of a title that players see, in their order.
+    fn shown(&self, title: &Title, hidden: &HashSet<Vec<u8>>) -> Vec<(&SocketAddrV4, &Listing)> {
+        let now = Instant::now();
+        let shown = |host: &Listing| {
+            host.expires >= now
+                && host.title.name == title.name
+                && title
+                    .listed_players
+                    .as_ref()
+                    .is_none_or(|wanted| host.info.get(b"maxplayers".as_slice()) == Some(wanted))
+                && title.module.lists(&host.info)
+                && host.info.get(b"hostname".as_slice()).is_none_or(|name| !hidden.contains(name))
+        };
+        let mut hosts: Vec<_> = self.hosts.iter().filter(|(_, host)| shown(host)).collect();
+        hosts.sort_unstable_by_key(|(_, host)| host.order);
+        hosts
+    }
 }
 
 pub struct Directory {
@@ -371,21 +392,15 @@ impl Directory {
     /// The plain answer to a list request. `hidden`: hosts whose games are too old by now; who could still join them
     /// has a newer one.
     fn list(&self, title: &Title, viewer: Ipv4Addr, columns: &[&[u8]], hidden: &HashSet<Vec<u8>>) -> Vec<u8> {
-        let now = Instant::now();
         let tables = lock(&self.tables);
-        let shown = |host: &Listing| {
-            host.expires >= now
-                && host.title.name == title.name
-                && title
-                    .listed_players
-                    .as_ref()
-                    .is_none_or(|wanted| host.info.get(b"maxplayers".as_slice()) == Some(wanted))
-                && title.module.lists(&host.info)
-                && host.info.get(b"hostname".as_slice()).is_none_or(|name| !hidden.contains(name))
-        };
-        let mut hosts: Vec<_> = tables.hosts.iter().filter(|(_, host)| shown(host)).collect();
-        hosts.sort_unstable_by_key(|(_, host)| host.order);
+        let hosts = tables.shown(title, hidden);
         qr2::list_answer(viewer, columns, hosts.into_iter().map(|(address, host)| (*address, &host.info, host.known())))
+    }
+
+    /// The same games for people, in the same order.
+    pub fn open_games(&self, title: &Title, hidden: &HashSet<Vec<u8>>) -> Vec<OpenGame> {
+        let tables = lock(&self.tables);
+        tables.shown(title, hidden).into_iter().map(|(_, host)| title.module.open_game(&host.info)).collect()
     }
 
     /// Passes a player's negotiation message to the host it wants to join.

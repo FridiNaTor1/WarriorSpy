@@ -1,0 +1,6 @@
+The pictures beside the games' names on the website. They are the icons of the projects that play the games, drawn for
+those projects by their author and under their licence (MIT). Nothing in them is from the original games.
+
+full-spectrum-warrior.png  FSWLauncher, dist/linux/icons/hicolor/256x256/apps/fsw-launcher.png
+ten-hammers.png            FSWLauncher, tools/brand/svg/icon-th.svg, drawn at 256 pixels
+rerun.png                  ReRun, launcher/assets/icon/256.png

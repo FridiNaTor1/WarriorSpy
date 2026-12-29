@@ -154,18 +154,26 @@ fn push_listing(out: &mut Vec<u8>, address: SocketAddrV4, info: &Info) {
 pub const SERVER_KEYS: &[u8] = b"ws_";
 /// The column of the round trip between the host and the server.
 pub const PING: &[u8] = b"ws_ping";
+/// The column of the region that the title's directory and relay are in.
+pub const REGION: &[u8] = b"ws_region";
 
-/// What the server knows of a host by itself.
+/// What the server says of a host by itself.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Known {
+pub struct Known<'a> {
     /// The round trip between the host and the server in milliseconds, rounded up, when it is measured.
     pub ping: Option<u32>,
+    /// The region of the server, as its configuration names it; may be empty.
+    pub region: &'a str,
 }
 
-impl Known {
+impl Known<'_> {
     /// The text of one of the [`SERVER_KEYS`]; empty for what is not known.
     fn column(self, name: &[u8]) -> Vec<u8> {
-        self.ping.filter(|_| name == PING).map(|ms| ms.to_string().into_bytes()).unwrap_or_default()
+        match name {
+            PING => self.ping.map(|ms| ms.to_string().into_bytes()).unwrap_or_default(),
+            REGION => self.region.as_bytes().to_vec(),
+            _ => Vec::new(),
+        }
     }
 }
 
@@ -181,7 +189,7 @@ pub fn parse_ping(text: &[u8]) -> Option<u32> {
 pub fn list_answer<'a>(
     viewer: Ipv4Addr,
     columns: &[&[u8]],
-    listings: impl Iterator<Item = (SocketAddrV4, &'a Info, Known)>,
+    listings: impl Iterator<Item = (SocketAddrV4, &'a Info, Known<'a>)>,
 ) -> Vec<u8> {
     let mut out = Vec::new();
     push_endpoint(&mut out, SocketAddrV4::new(viewer, 15151));
@@ -293,7 +301,7 @@ mod tests {
             plain[7 + 9 + 10 + 1 + 7..].strip_suffix(b"\0\xff\xff\xff\xff").unwrap().to_vec()
         };
         assert_eq!(row(Known::default()), b"\xff\0\xff\0", "what the host says of itself does not count");
-        assert_eq!(row(Known { ping: Some(42) }), b"\xff42\0\xff\0");
+        assert_eq!(row(Known { ping: Some(42), region: "EU" }), b"\xff42\0\xff\0");
         for (text, ms) in
             [(b"42".as_slice(), Some(42)), (b"42 later", Some(42)), (b"0", Some(0)), (b"99999", Some(99999))]
         {

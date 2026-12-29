@@ -124,6 +124,8 @@ pub struct Shared {
     pub places: Places,
     /// Friend commands. Kept over reconnects; players behind one address have limits of their own.
     pub friend_ops: Mutex<Buckets<i64>>,
+    /// Requests of [`crate::services::activity`].
+    pub activity_ops: Mutex<Buckets<i64>>,
     /// Cross-save requests.
     pub cloud_window: Mutex<Window<i64>>,
     pub cloud_places: Arc<Semaphore>,
@@ -311,6 +313,7 @@ async fn report(shared: Arc<Shared>, period: Duration) {
         tokio::time::sleep(period).await;
         logging::tidy();
         lock(&shared.friend_ops).tidy();
+        lock(&shared.activity_ops).tidy();
         lock(&shared.cloud_window).tidy();
         lock(&shared.board_window).tidy();
         lock(&shared.board_reads).tidy();
@@ -554,6 +557,7 @@ async fn start(
     let shared = Arc::new(Shared {
         signin: SignIn::new(db.clone(), Arc::clone(&limits), Arc::clone(&metrics), basics.internet, basics.cost),
         friend_ops: Mutex::new(Buckets::new(limits.friend_ops, limits.friend_ops * 10)),
+        activity_ops: Mutex::new(Buckets::new(limits.activity_ops, limits.activity_ops * 10)),
         cloud_window: Mutex::new(Window::new(3600)),
         cloud_places: Arc::new(Semaphore::new(limits.cloud_transfers.clamp(1, 1024) as usize)),
         cloud_active: Mutex::default(),

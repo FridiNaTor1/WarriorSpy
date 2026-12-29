@@ -167,7 +167,7 @@ fn play_time_counts_while_signed_in() {
 
 /// The devices on the account page: name and the value of its button.
 fn devices(page: &str) -> Vec<(String, String)> {
-    let rows = page.split("<tr><td>").skip(1);
+    let rows = page.split("<tr><td data-name=\"Device\">").skip(1);
     rows.map(|row| {
         let value = row.split_once("name=\"device\" value=\"").unwrap().1.split('"').next().unwrap();
         (row.split('<').next().unwrap().to_owned(), value.to_owned())

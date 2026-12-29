@@ -196,8 +196,8 @@ impl Store {
     }
 
     /// The session of a cookie's token, unless it is unknown or older than `lifetime` or idle for longer than
-    /// `idle` seconds.
-    pub fn session(&mut self, token: &[u8], lifetime: i64, idle: i64) -> Result<Option<WebSession>> {
+    /// `idle` seconds. `renew`: somebody is there, so the idle time begins again.
+    pub fn session(&mut self, token: &[u8], lifetime: i64, idle: i64, renew: bool) -> Result<Option<WebSession>> {
         if token.len() != 32 {
             return Ok(None);
         }
@@ -219,7 +219,7 @@ impl Store {
             self.close_session(token)?;
             return Ok(None);
         }
-        if now - seen >= 60 {
+        if renew && now - seen >= 60 {
             self.db.execute("UPDATE sessions SET seen=? WHERE id=?", params![now, key.as_slice()])?;
         }
         Ok(Some(session))
@@ -313,16 +313,18 @@ mod tests {
         let id =
             store.create("fsw", "KILO", &Verifier::new(b"x", scheme(1)).unwrap(), Letters::AnyCase).unwrap().unwrap();
         let token = store.open_session(id, "10.0.0.1").unwrap();
-        assert_eq!(store.session(&token, 100, 100).unwrap().unwrap().account.id, id);
-        assert!(store.session(&[0; 32], 100, 100).unwrap().is_none());
-        assert!(store.session(b"short", 100, 100).unwrap().is_none());
+        assert_eq!(store.session(&token, 100, 100, true).unwrap().unwrap().account.id, id);
+        assert!(store.session(&[0; 32], 100, 100, true).unwrap().is_none());
+        assert!(store.session(b"short", 100, 100, true).unwrap().is_none());
         store.db.execute("UPDATE sessions SET seen = seen - 90", []).unwrap();
-        assert!(store.session(&token, 100, 100).unwrap().is_some());
-        let idle: i64 =
-            store.db.query_row("SELECT strftime('%s','now') - seen FROM sessions", [], |row| row.get(0)).unwrap();
-        assert!(idle < 5, "seen was updated");
+        let idle = |store: &crate::core::store::Store| -> i64 {
+            let sql = "SELECT strftime('%s','now') - seen FROM sessions";
+            store.db.query_row(sql, [], |row| row.get(0)).unwrap()
+        };
+        assert!(store.session(&token, 100, 100, false).unwrap().is_some() && idle(&store) >= 90, "nobody did anything");
+        assert!(store.session(&token, 100, 100, true).unwrap().is_some() && idle(&store) < 5, "seen was updated");
         store.db.execute("UPDATE sessions SET created = created - 101", []).unwrap();
-        assert!(store.session(&token, 100, 100).unwrap().is_none());
+        assert!(store.session(&token, 100, 100, true).unwrap().is_none());
         assert_eq!(store.session_count().unwrap(), 0);
     }
 }

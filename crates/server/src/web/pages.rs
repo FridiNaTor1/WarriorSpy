@@ -1,61 +1,141 @@
 // SPDX-License-Identifier: MIT
 //! The layout every page shares and the start page.
 
-use super::http::{Request, Response, escape, reason};
-use super::{Page, Session, Site};
+use super::http::{Request, Response, escape, quote, reason};
+use super::{Page, STATIC, Session, Site};
+use sha2::{Digest, Sha256};
+use std::fmt::Write;
+use std::sync::OnceLock;
 
-/// Who a page is for.
-#[derive(Clone, Copy)]
-pub enum Viewer<'a> {
-    Guest,
-    SignedIn(&'a Session),
+/// Where the service itself lives.
+const SOURCE: &str = "https://github.com/FridiNaTor1/WarriorSpy";
+
+/// A page: its title, whose it is and what else its head says.
+pub struct Layout<'a> {
+    title: &'a str,
+    session: Option<&'a Session>,
+    /// The address of the navigation's entry that the page belongs to.
+    place: &'a str,
+    status: u16,
+    /// Seconds after which it loads again.
+    again: Option<u32>,
+    script: Option<&'static str>,
+    /// Whether the page knows who asked: an error page does not.
+    known: bool,
 }
 
-pub fn layout(title: &str, body: &str, viewer: Viewer<'_>, script: Option<&str>) -> String {
-    let nav = match viewer {
-        Viewer::Guest => r#"<a href="/login">Sign in</a>"#.to_owned(),
-        Viewer::SignedIn(session) => format!(
-            r#"{}<a href="/account">{}</a><form method="post" action="/logout" class="inline"><input type="hidden" name="csrf" value="{}"><button class="link">Sign out</button></form>"#,
-            if session.of.account.admin { r#"<a href="/admin">Admin</a>"# } else { "" },
-            escape(&session.of.account.nick),
-            session.csrf()
-        ),
-    };
-    let script = script.map(|path| format!(r#"<script src="{path}" defer></script>"#)).unwrap_or_default();
-    format!(
-        r#"<!DOCTYPE html>
+impl<'a> Layout<'a> {
+    pub fn new(title: &'a str, session: Option<&'a Session>) -> Self {
+        Self { title, session, place: "", status: 200, again: None, script: None, known: true }
+    }
+
+    pub fn at(self, place: &'a str) -> Self {
+        Self { place, ..self }
+    }
+
+    pub fn status(self, status: u16) -> Self {
+        Self { status, ..self }
+    }
+
+    pub fn again(self, seconds: u32) -> Self {
+        Self { again: Some(seconds), ..self }
+    }
+
+    /// Lets the page load one of the site's own scripts.
+    pub fn script(self, name: &'static str) -> Self {
+        Self { script: Some(name), ..self }
+    }
+
+    fn navigation(&self) -> String {
+        let link = |to: &str, text: &str| {
+            let here = if to == self.place { r#" aria-current="page""# } else { "" };
+            format!(r#"<a href="{to}"{here}>{}</a>"#, escape(text))
+        };
+        let mut out = link("/games", "Games");
+        let Some(session) = self.session else {
+            if self.known {
+                out += &link("/login", "Sign in");
+            }
+            return out;
+        };
+        let account = &session.of.account;
+        out += &link("/friends", "Friends");
+        out += &link(&own_page(session), &account.nick);
+        out += &link("/account", "Account");
+        if account.admin {
+            out += &link("/admin", "Admin");
+        }
+        let _ = write!(
+            out,
+            r#"<form method="post" action="/logout" class="inline">{}<button class="link">Sign out</button></form>"#,
+            csrf_field(session)
+        );
+        out
+    }
+
+    pub fn html(self, body: &str) -> Response {
+        let (version, mut head) = (version(), String::new());
+        if let Some(name) = self.script {
+            let _ = writeln!(head, r#"<script src="/static/{name}?v={version}" defer></script>"#);
+        }
+        if let Some(seconds) = self.again {
+            let _ = writeln!(head, r#"<meta http-equiv="refresh" content="{seconds}">"#);
+        }
+        let html = format!(
+            r##"<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
 <title>{} - WarriorSpy</title>
-<link rel="icon" href="/static/icon.png">
-<link rel="stylesheet" href="/static/site.css">
-{script}
-</head>
+<link rel="icon" href="/static/icon.png?v={version}">
+<link rel="stylesheet" href="/static/site.css?v={version}">
+{head}</head>
 <body>
-<header><a href="/" class="home"><img src="/static/icon.png" alt="" width="32" height="32">WarriorSpy</a>
-<nav>{nav}</nav></header>
-<main>
+<a class="skip" href="#main">Skip to the page</a>
+<header><a href="/" class="home"><img src="/static/icon.png?v={version}" alt="" width="32" height="32">WarriorSpy</a>
+<nav aria-label="Site">{}</nav></header>
+<main id="main">
 {body}
 </main>
-<footer>WarriorSpy is the online service of the Full Spectrum Warrior native port. It is not affiliated with
-the game's publishers or with GameSpy.</footer>
+<footer>WarriorSpy is free and open source. <a href="{SOURCE}" rel="noopener">Source code</a></footer>
 </body>
 </html>
-"#,
-        escape(title)
-    )
+"##,
+            escape(self.title),
+            self.navigation(),
+        );
+        Response { script: self.script.is_some(), ..Response::html(self.status, html) }
+    }
+}
+
+/// Changes with the site's files, so that no browser keeps an old one.
+fn version() -> &'static str {
+    static VERSION: OnceLock<String> = OnceLock::new();
+    VERSION.get_or_init(|| {
+        let all = STATIC.iter().fold(Sha256::new(), |all, (_, _, file)| all.chain_update(file));
+        crate::core::random::hex(&all.finalize()[..4])
+    })
 }
 
 pub fn error(status: u16, text: &str) -> Response {
     let title = reason(status);
     let body = format!(r#"<h1>{title}</h1>{}<p><a href="/">Back to the start page</a></p>"#, problem(text));
-    Response::html(status, layout(title, &body, Viewer::Guest, None))
+    Layout { known: false, ..Layout::new(title, None) }.status(status).html(&body)
 }
 
-pub fn signed_in(session: &Session, title: &str, body: &str, status: u16) -> Response {
-    Response::html(status, layout(title, body, Viewer::SignedIn(session), None))
+/// The page of the player who is signed in.
+pub fn own_page(session: &Session) -> String {
+    format!("/player/{}", quote(&session.of.account.nick))
+}
+
+pub fn player_link(nick: &str) -> String {
+    format!(r#"<a href="/player/{}">{}</a>"#, quote(nick), escape(nick))
+}
+
+pub fn csrf_field(session: &Session) -> String {
+    format!(r#"<input type="hidden" name="csrf" value="{}">"#, session.csrf())
 }
 
 /// What went wrong, or nothing.
@@ -78,55 +158,42 @@ fn notice(text: &str, kind: &str, role: &str) -> String {
 impl Site {
     pub(super) async fn home(&self, request: &Request) -> Page {
         let session = self.session(request).await?;
-        let start = if session.is_some() {
-            r#"<p><a class="button" href="/account">Your account</a></p>"#
-        } else {
-            r#"<p><a class="button" href="/login">Sign in</a></p>"#
+        let start = match &session {
+            Some(session) => format!(r#"<a class="button" href="{}">Your page</a>"#, own_page(session)),
+            None => r#"<a class="button" href="/login">Sign in</a>"#.into(),
         };
+        let version = version();
+        let games: String = self.titles().map(|title| self.game_card(title, 3)).collect();
         let body = format!(
             r#"<section class="hero">
-<img src="/static/logo.png" alt="WarriorSpy" width="720" height="443">
-<p class="lead">The online service for Full Spectrum Warrior's two-player co-op: accounts, the game list,
-chat in the lobby and a relay for players whose routers cannot connect directly.</p>
-{start}
+<h1><img src="/static/logo.png?v={version}" alt="WarriorSpy" width="720" height="443"></h1>
+<p class="lead">The online service for open-source game ports. One account for your games, friends, matches and
+achievements.</p>
+<p class="buttons">{start} <a class="button second" href="/games">Games</a></p>
 </section>
 <section>
-<h2>How to play online</h2>
+<h2>Games</h2>
+<ul class="games">
+{games}</ul>
+</section>
+<section>
+<h2>How to start</h2>
 <ol>
-<li>In the game, choose <b>Multiplayer</b>, then the online option. Pick <b>Create Account</b> and enter a
-username and a password with the on-screen keyboard. Your password is encrypted on the way here and is
+<li>Open the online menu of a game and choose <b>Create Account</b>. Your password is encrypted on the way here and
 never stored in readable form.</li>
-<li>Sign in. Host a mission for a friend or join one from the list. Both of you need the same mission
-installed.</li>
-<li>Come back here to change your username or your password. Your progress, friends and history stay with
-your account when the name changes.</li>
+<li>Sign in to the game. Open a game for others or join one from the list.</li>
+<li>Sign in here with the same username and password to see your friends, your play time and your achievements.</li>
 </ol>
 </section>
 <section>
 <h2>Good to know</h2>
 <ul>
-<li>Co-op is for two players. The lobby shows whether your partner is connected directly, through your
-router (UPnP) or through the relay.</li>
-<li>Usernames and passwords have letters and digits only, because the game's keyboard has no other characters.
-In a password, capitals and small letters are different; in a username they only look different.</li>
-<li>After several wrong passwords, signing in is paused for ten minutes, in the game and here.</li>
+<li>You choose who sees what you play: your friends, everybody or nobody. At first it is your friends.</li>
+<li>If two players cannot connect directly, the game goes through the server's relay by itself.</li>
+<li>After several wrong passwords, signing in is paused for ten minutes, in the games and here.</li>
 </ul>
-</section>{}"#,
-            self.games()
+</section>"#
         );
-        Ok(match session {
-            Some(session) => signed_in(&session, "Home", &body, 200),
-            None => Response::html(200, layout("Home", &body, Viewer::Guest, None)),
-        })
-    }
-
-    /// With more than one title: which games these accounts are for.
-    fn games(&self) -> String {
-        let titles: Vec<_> = self.shared.titles.iter().filter(|title| title.realm == self.realm).collect();
-        if titles.len() < 2 {
-            return String::new();
-        }
-        let items: String = titles.iter().map(|title| format!("<li>{}</li>\n", escape(&title.label))).collect();
-        format!("\n<section>\n<h2>One account, these games</h2>\n<ul>\n{items}</ul>\n</section>")
+        Ok(Layout::new("Home", session.as_ref()).at("/").html(&body))
     }
 }

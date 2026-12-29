@@ -88,6 +88,8 @@ limits! {
     friend_ops = 1,
     /// Friends lists per player because of what friends do (burst 5x).
     friend_lists = 2,
+    /// What a player does, achievements and friends' activity: requests per account (burst 10x).
+    activity_ops = 2,
     /// Play time counted per connection at most, in seconds.
     played_seconds = 43_200,
     /// A game invite's lifetime.

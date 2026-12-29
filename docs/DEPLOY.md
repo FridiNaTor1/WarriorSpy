@@ -114,6 +114,19 @@ server {
 }
 ```
 
+| Page | Who sees it |
+|---|---|
+| `/`, `/games` | everybody: each game with its platforms, links, players online and open games |
+| `/games/NAME` | everybody: the open games and running matches, made again at most every 5 seconds; the achievements; who plays, of those who show it to everybody and, signed in, of the friends |
+| `/player/NAME` | whom the player chose (friends at first): what is played now, play time, achievements. Everyone else gets the same answer as for a name that nobody has |
+| `/friends`, `/account` | the player: requests, friends and blocked players; privacy, name, password, devices |
+| `/admin` | administrators |
+
+The name, picture, texts and links of a game come with the server; `label`, `icon`, `about`, `platforms`, `project`, `repo`,
+`download` and `coming_soon` of its title replace them. Private games are only counted, and nothing shows an address, a
+room or a password. Hosts write what they like into their reports, so a name is shown only while the player of that name
+is in a staging room of the game, and only once.
+
 If the proxy does not pass `Host`, set `origin=https://warriorspy.example.org` in `[web]`. The games do not use this
 certificate; they check the account key.
 
@@ -256,7 +269,7 @@ game. Nobody is thrown out: games that run, or were already being prepared, go o
 - When GitHub cannot be reached or answers nonsense, everything stays as it was.
 - **When a release turns out bad**, press "Let older versions play" at the title under "Game versions" in the admin
   panel. It counts at once and until you change it back, also after a restart. `[title:NAME] minimum=` still counts.
-- `latest=` set by hand is only announced; nobody is refused because of it.
+- `latest=` set by hand is only announced; nobody is refused because of it, unless `update_minutes=0` stands there, too.
 
 ### Making a release
 
@@ -355,7 +368,7 @@ Many refusals from one address are abuse, or many players behind one address: se
 | `accounts_total` | 100000 | Database size cap |
 | `password_checks` | 4 | Concurrent password checks (64 MiB each) |
 | `handshakes_per_ip` | 20 | Encrypted account channel handshakes per address (burst 5x) |
-| `web_requests` | 10 | Website requests per address (burst 6x) |
+| `web_requests` | 10 | Website requests per address (burst 6x); pictures and other files count a tenth |
 | `web_connections` | 256 | Simultaneous website connections (behind the proxy they all come from one address); one visitor gets a quarter |
 | `rooms` | 2048 | Staging rooms |
 | `hosts` | 4096 | Game listings |
@@ -371,6 +384,7 @@ Many refusals from one address are abuse, or many players behind one address: se
 | `relay_lifetime` | 43200 | Seconds a session may last |
 | `friend_ops` | 1 | Friend / invite commands per account (burst 10x) |
 | `friend_lists` | 2 | Friends lists per second that a player is sent because of what friends do (burst 5x) |
+| `activity_ops` | 2 | What players do, achievements and friends' activity: requests per account (burst 10x) |
 | `played_seconds` | 43200 | Play time counted per connection at most, in seconds |
 | `invite_seconds` | 600 | A game invite's lifetime |
 | `cloud_bytes` | 16777216 | Cross-save: uncompressed profile bundle per account |
@@ -393,6 +407,7 @@ carrier's, raise `clients_per_ip`, `accounts_per_hour`, `hosts_per_ip` and `rela
   see their devices on the website and can sign each one out.
 - The service has an unprivileged user of its own, no capabilities, a read-only system, and a system call filter. Only
   the updater runs as root; it installs nothing without a valid signature.
+- What an account plays is for its friends only, unless the player chooses everybody or nobody.
 - The log and the panel never show passwords, tickets or keys.
 - Relayed games are sealed between the players. The server's owner cannot read them, short of changing the program.
 - **The account key** is what the games know the server by. A game may know a second one, whose secret half is kept

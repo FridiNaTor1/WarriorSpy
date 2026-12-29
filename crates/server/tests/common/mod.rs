@@ -12,7 +12,11 @@ use std::time::Duration;
 use warriorspy_client::{Channel, Chat, Endpoints, Reply};
 use warriorspy_proto::channel::op;
 
-pub const PROGRAM: &str = env!("CARGO_BIN_EXE_warriorspy");
+pub const PROGRAM: &str = match option_env!("WARRIORSPY_OLD_PROGRAM") {
+    // For making tests/data only: another release's program.
+    Some(old) => old,
+    None => env!("CARGO_BIN_EXE_warriorspy"),
+};
 pub const TITLE: &str = "testgame";
 pub const KEY: &[u8] = b"TESTKEY";
 pub const LOBBY: &str = "#GSP!testgame";
@@ -217,7 +221,10 @@ pub fn run(folder: &Path, arguments: &[&str], input: &str) -> Output {
     command.args(arguments).current_dir(folder);
     command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = command.spawn().unwrap();
-    child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+    // A program that refuses its arguments may be gone before it reads anything.
+    if let Err(error) = child.stdin.take().unwrap().write_all(input.as_bytes()) {
+        assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe, "{error}");
+    }
     child.wait_with_output().unwrap()
 }
 
@@ -234,7 +241,7 @@ pub struct Browser {
 
 impl Browser {
     /// The answer to a request; the token of the forms on it is remembered.
-    fn send(&mut self, server: &Server, method: &str, path: &str, body: &str) -> String {
+    pub fn send(&mut self, server: &Server, method: &str, path: &str, body: &str) -> String {
         let cookies: Vec<_> = self.cookies.iter().map(|(name, value)| format!("{name}={value}")).collect();
         let answer = server.http(&format!(
             "{method} {path} HTTP/1.1\r\nHost: x\r\nCookie: {}\r\nContent-Type: application/x-www-form-urlencoded\r\n\
@@ -275,7 +282,7 @@ impl Browser {
         let mut browser = Self::default();
         browser.get(server, "/login");
         let page = browser.post(server, "/login", &[("nick", nick), ("password", password)]);
-        assert!(page.contains("Your account"), "{page}");
+        assert!(page.contains("Sign out"), "{page}");
         browser
     }
 }

@@ -47,6 +47,18 @@ pub mod op {
     pub const BOARD_RESULT: u8 = 11;
     /// Leaderboards: read lines of a board.
     pub const BOARD_READ: u8 = 12;
+    /// A game says what its player does in it.
+    pub const PLAYING: u8 = 13;
+    /// Read achievements, or add a machine's.
+    pub const ACHIEVEMENTS: u8 = 14;
+    /// What one player plays.
+    pub const PLAYER: u8 = 15;
+    /// What the friends play.
+    pub const FRIENDS: u8 = 16;
+    /// Who may see what the player plays.
+    pub const PRIVACY: u8 = 17;
+    /// The picture a player chose in this game, a number, and those of the friends.
+    pub const AVATAR: u8 = 18;
     /// The first operation a title's module may define.
     pub const MODULE: u8 = 128;
 }

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-//! The website: how to play, sign-in, the account page and the admin panel. Small pages made on the server, behind
-//! the host's HTTPS proxy.
+//! The website: the games with their open matches, players' pages, friends, sign-in, the account page and the admin
+//! panel. Small pages made on the server, behind the host's HTTPS proxy.
 //!
 //! Session cookies are random 32-byte tokens (the database keeps a hash), HttpOnly, SameSite=Strict and, behind
 //! HTTPS, Secure with the `__Host-` prefix. Every form carries a CSRF token (the session's, or a double-submit
@@ -9,8 +9,10 @@
 
 mod account;
 mod admin;
+mod games;
 pub mod http;
 mod pages;
+mod player;
 
 use crate::core::ini::Ini;
 use crate::core::limits::Buckets;
@@ -20,6 +22,7 @@ use crate::core::store::WebSession;
 use crate::server::Shared;
 use crate::{Error, Result, lock};
 use http::{Request, Response, Unread};
+use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -33,6 +36,9 @@ const STATIC: [(&str, &str, &[u8]); 4] = [
     ("site.css", "text/css; charset=utf-8", include_bytes!("../../static/site.css")),
     ("admin.js", "text/javascript; charset=utf-8", include_bytes!("../../static/admin.js")),
 ];
+
+/// What a file costs of a visitor's requests: a page brings several.
+const FILE_COST: f64 = 0.1;
 
 const DAY: i64 = 86_400;
 
@@ -89,6 +95,9 @@ pub struct Site {
     visitors: Connections,
     requests: Mutex<Buckets<IpAddr>>,
     admin_actions: Mutex<Buckets<i64>>,
+    /// The open games of each title, as shown lately.
+    open_games: Mutex<HashMap<String, Arc<games::Listed>>>,
+    public_players: Mutex<games::PublicPlayers>,
 }
 
 /// A page's answer: `Err` is one too, so a page can end early with `?`.
@@ -140,6 +149,8 @@ impl Site {
             visitors: Connections::default(),
             requests: Mutex::new(Buckets::new(requests, requests * 6)),
             admin_actions: Mutex::new(Buckets::new(actions, actions * 10)),
+            open_games: Mutex::default(),
+            public_players: Mutex::default(),
             settings,
             shared,
         })
@@ -183,7 +194,8 @@ impl Site {
             return Ok(pages::error(429, "Too many requests. Slow down and try again in a minute."));
         };
         self.shared.metrics.web_requests.one();
-        if !lock(&self.requests).take(ip, 1.0) {
+        let file = head.path.starts_with("/static/") || is_picture(&head.path);
+        if !lock(&self.requests).take(ip, if file { FILE_COST } else { 1.0 }) {
             return Ok(pages::error(429, "Too many requests. Slow down and try again in a minute."));
         }
         let mut request = Request { head, form: Default::default(), ip };
@@ -220,10 +232,13 @@ impl Site {
     }
 
     async fn route(&self, request: &Request) -> Page {
-        const PATHS: [&str; 15] = [
+        const PATHS: [&str; 18] = [
             "/",
+            "/games",
+            "/friends",
             "/login",
             "/account",
+            "/account/privacy",
             "/account/name",
             "/account/password",
             "/account/devices",
@@ -240,9 +255,13 @@ impl Site {
         let path = request.head.path.as_str();
         match (request.head.method.as_str(), path) {
             ("GET", "/") => self.home(request).await,
+            ("GET", "/games") => self.game_list(request).await,
+            ("GET", "/friends") => self.friends(request).await,
+            ("POST", "/friends") => self.friends_action(request).await,
             ("GET", "/login") => self.login_form(request).await,
             ("POST", "/login") => self.login(request).await,
             ("GET", "/account") => self.account(request).await,
+            ("POST", "/account/privacy") => self.change_privacy(request).await,
             ("POST", "/account/name") => self.rename(request).await,
             ("POST", "/account/password") => self.change_password(request).await,
             ("POST", "/account/devices") => self.end_devices(request).await,
@@ -261,7 +280,11 @@ impl Site {
                 let file = STATIC.iter().find(|(name, ..)| *name == &path[8..]);
                 Ok(file.map_or_else(no_page, |(_, kind, body)| Response::file(body, kind)))
             }
-            _ if PATHS.contains(&path) => Ok(pages::error(405, "That does not work here.")),
+            ("GET", _) if path.starts_with("/games/") => self.game(request, &path[7..]).await,
+            ("GET", _) if path.starts_with("/player/") => self.player(request, &path[8..]).await,
+            _ if PATHS.contains(&path) || path.starts_with("/games/") || path.starts_with("/player/") => {
+                Ok(pages::error(405, "That does not work here."))
+            }
             _ => Ok(no_page()),
         }
     }
@@ -279,7 +302,9 @@ impl Site {
             return Ok(None);
         };
         let (lifetime, idle, key) = (self.settings.lifetime, self.settings.idle, token.clone());
-        let session = self.shared.db.call(move |store| store.session(&key, lifetime, idle)).await?;
+        // A page that loads again by itself does not say that somebody is there.
+        let renew = !request.head.path.starts_with("/games/");
+        let session = self.shared.db.call(move |store| store.session(&key, lifetime, idle, renew)).await?;
         Ok(session.filter(|session| !session.account.disabled).map(|of| Session { of, token }))
     }
 
@@ -291,6 +316,11 @@ impl Site {
         }
         Ok(session)
     }
+}
+
+/// `/games/SLUG/PICTURE.png`: only that is a file; anything else that is called so is a page.
+fn is_picture(path: &str) -> bool {
+    path.strip_prefix("/games/").and_then(|path| path.split_once('/')).is_some_and(|(_, file)| file.ends_with(".png"))
 }
 
 fn no_page() -> Response {

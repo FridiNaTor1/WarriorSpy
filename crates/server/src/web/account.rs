@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: MIT
 //! Sign-in, the account page and sign-out.
 
-use super::http::{Request, Response, escape};
-use super::pages::{Viewer, done, layout, problem, signed_in};
+use super::http::{Request, Response, escape, quote};
+use super::pages::{Layout, csrf_field, done, own_page, problem};
 use super::{DAY, Page, Session, Site, token_matches};
 use crate::Result;
 use crate::core::password::Letters;
-use crate::core::store::{Device, Renamed, Store};
+use crate::core::store::{Audience, Device, Renamed, Store};
 use crate::core::{clock, logging, random, rules};
-use crate::services::friends;
+use crate::services::{activity, friends};
 use std::sync::Arc;
 use warriorspy_proto::channel::Status;
 
@@ -40,20 +40,20 @@ impl Site {
 <input id="password" name="password" type="password" autocomplete="current-password" maxlength="30" required>
 <button>Sign in</button>
 </form>
-<p class="hint">Use the username and password you chose in the game. No account yet? Create one in the game:
-Multiplayer, then the online option, then Create Account.</p>
+<p class="hint">Use the username and password you chose in the game. No account yet? You make one in the
+online menu of a game.</p>
 </section>"#,
             problem(error),
             escape(nick)
         );
-        let mut response = Response::html(status, layout("Sign in", &body, Viewer::Guest, None));
+        let mut response = Layout::new("Sign in", None).at("/login").status(status).html(&body);
         self.cookie(&mut response, &self.csrf_cookie, &token, 3600);
         response
     }
 
     pub(super) async fn login_form(&self, request: &Request) -> Page {
-        if self.session(request).await?.is_some() {
-            return Ok(Response::redirect("/account"));
+        if let Some(session) = self.session(request).await? {
+            return Ok(Response::redirect(own_page(&session)));
         }
         Ok(self.login_page(request, "", "", 200))
     }
@@ -72,7 +72,7 @@ Multiplayer, then the online option, then Create Account.</p>
         }
         let checked = self.shared.signin.check(request.ip, &self.realm, nick, password.as_bytes(), false).await?;
         let account = match checked {
-            Ok(account) => account.id,
+            Ok(account) => account,
             Err(Status::Suspended) => {
                 return Ok(self.login_page(request, "This account is disabled.", nick, 403));
             }
@@ -86,7 +86,8 @@ Multiplayer, then the online option, then Create Account.</p>
                 return Ok(self.login_page(request, text, nick, code));
             }
         };
-        let mut response = Response::redirect("/account");
+        let mut response = Response::redirect(format!("/player/{}", quote(&account.nick)));
+        let account = account.id;
         self.open_session(&mut response, account, request).await?;
         self.cookie(&mut response, &self.csrf_cookie, "", 0);
         log::info!("account {account} signed in on the website from {}", request.ip);
@@ -130,8 +131,8 @@ Multiplayer, then the online option, then Create Account.</p>
         let rename = format!(
             r#"<form method="post" action="/account/name">
 <input type="hidden" name="csrf" value="{csrf}">
-<label for="name">New username</label>
-<input id="name" name="nick" value="{}" autocomplete="username" maxlength="16" required
+<label for="new-name">New username</label>
+<input id="new-name" name="nick" value="{}" autocomplete="username" maxlength="16" required
  pattern="[A-Za-z][A-Za-z0-9]{{2,15}}">
 <label for="name-password">Current password</label>
 <input id="name-password" name="password" type="password" autocomplete="current-password" maxlength="30" required>
@@ -140,6 +141,23 @@ Multiplayer, then the online option, then Create Account.</p>
 </form>"#,
             escape(typed),
         );
+        let audience = self.shared.db.call(move |store| store.audience(id)).await?;
+        let choices: String = [
+            (Audience::Friends, "Friends"),
+            (Audience::Everybody, "Everybody, also without an account"),
+            (Audience::Nobody, "Nobody"),
+        ]
+        .into_iter()
+        .map(|(one, text)| {
+            let checked = if one == audience { " checked" } else { "" };
+            format!(
+                r#"<label class="choice"><input type="radio" name="audience" value="{}"{checked}> {text}</label>
+"#,
+                one.name()
+            )
+        })
+        .collect();
+        let csrf_input = csrf_field(session);
         let error = |part: Part| match failed {
             Some((at, text)) if at == part => problem(text),
             _ => String::new(),
@@ -153,8 +171,18 @@ Multiplayer, then the online option, then Create Account.</p>
 <dt>Account number</dt><dd>{}</dd>
 <dt>Member since</dt><dd>{since}</dd>
 </dl>
-<p class="hint">The server also keeps which games you play on it: the first and the last time, and how long you were
-signed in. Nobody sees it at the moment; later you and your friends will.</p>
+</section>
+<section class="card" id="privacy">
+<h2>Privacy</h2>
+<form method="post" action="/account/privacy">
+{csrf_input}
+<fieldset>
+<legend>Who can see what you play, your play time and your achievements?</legend>
+{choices}</fieldset>
+<button>Save</button>
+<p class="hint">You always see it yourself. Players you block see nothing. The games' lists show the name of whoever
+opens a game for others.</p>
+</form>
 </section>
 <section class="card" id="name">
 <h2>Change username</h2>
@@ -185,7 +213,7 @@ Afterwards every device has to sign in again.</p>
             error(Part::Name),
             error(Part::Password)
         );
-        Ok(signed_in(session, "Your account", &body, status))
+        Ok(Layout::new("Your account", Some(session)).at("/account").status(status).html(&body))
     }
 
     pub(super) async fn account(&self, request: &Request) -> Page {
@@ -195,6 +223,7 @@ Afterwards every device has to sign in again.</p>
             "name-case" => {
                 "The spelling of your username was changed. The game shows it after your next sign-in there."
             }
+            "privacy" => "Your choice was saved.",
             "password" => "Your password was changed. Other browsers and all devices were signed out.",
             "device" => "The device was signed out. It needs the password to sign in again.",
             "devices" => "All devices and other browsers were signed out. They need the password to sign in again.",
@@ -206,6 +235,18 @@ Afterwards every device has to sign in again.</p>
             _ => "",
         };
         self.account_page(&session, done, None, "", 200).await
+    }
+
+    pub(super) async fn change_privacy(&self, request: &Request) -> Page {
+        let session = self.authorised(request).await?;
+        let id = session.of.account.id;
+        let Some(audience) = Audience::parse(request.field("audience")) else {
+            return Ok(super::pages::error(400, "Choose who can see it."));
+        };
+        let hub = Arc::clone(&self.shared.hub);
+        self.shared.db.call(move |store| activity::change_audience(store, &hub, id, audience)).await?;
+        log::info!("account {id} shows what it plays to: {}", audience.name());
+        Ok(Response::redirect("/account?done=privacy"))
     }
 
     /// The account page again, with what went wrong.
@@ -366,7 +407,8 @@ fn devices(session: &Session, devices: &[Device]) -> String {
         .iter()
         .map(|device| {
             format!(
-                "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>\n",
+                r#"<tr><td data-name="Device">{}</td><td data-name="Since">{}</td><td data-name="Last used">{}</td><td>{}</td></tr>
+"#,
                 escape(if device.name.is_empty() { &device.platform } else { &device.name }),
                 clock::long_date(device.created),
                 clock::long_date(device.used),
@@ -378,16 +420,21 @@ fn devices(session: &Session, devices: &[Device]) -> String {
         r#"<p class="hint">No device remembers this account.</p>"#.into()
     } else {
         format!(
-            r#"<table><thead><tr><th>Device</th><th>Since</th><th>Last used</th><th></th></tr></thead><tbody>{items}</tbody></table>"#
+            r#"<table class="stack"><thead><tr><th>Device</th><th>Since</th><th>Last used</th><th></th></tr></thead><tbody>{items}</tbody></table>"#
         )
+    };
+    let hint = if devices.is_empty() {
+        ""
+    } else {
+        r#"<p class="hint">These devices sign in to the game without asking for your password. They do not know it: each has a
+key of its own, which ends when you sign it out here, change your password, or do not use the device for a long time.</p>
+"#
     };
     format!(
         r#"<section class="card" id="devices">
 <h2>Devices</h2>
 {list}
-<p class="hint">These devices sign in to the game without asking for your password. They do not know it: each has a key of
-its own, which ends when you sign it out here, change your password, or do not use the device for a long time.</p>
-{}
+{hint}{}
 </section>"#,
         button("all", "Sign out everywhere")
     )

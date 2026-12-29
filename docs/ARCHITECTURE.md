@@ -23,7 +23,7 @@ no game; a title chooses services, and only a game with rules of its own needs c
 | `crates/server/src/core` | what every service uses: storage, sign-in, limits, versions, configuration, log, numbers |
 | `crates/server/src/services` | one file per service |
 | `crates/server/src/titles` | what a title is, the module trait, the modules |
-| `crates/server/src/web` | the website and the administrator's panel |
+| `crates/server/src/web` | the website (`games.rs` the games, `player.rs` players and friends, `account.rs`) and the administrator's panel |
 | `crates/server/src/update` | the self-update and the release archives |
 | `crates/server/src/cli` | the program's commands |
 | `deploy` | systemd units, the installer, an example configuration |
@@ -42,6 +42,7 @@ underscores).
 | `accounts` | itself | another title whose accounts this one uses: one sign-in and one friends list for a series |
 | `players` | 2 | players in a staging room |
 | `listed_players` | any | show only games with this `maxplayers` |
+| `region` | empty | directory and relay region for this title, up to 32 ASCII letters, digits, spaces or hyphens |
 | `guests` | none | a prefix for temporary names without an account (`PREFIX` and digits) |
 | `minimum` | 0 | the oldest version that may sign in |
 | `small_letters` | 0 | the oldest version whose keyboard types small letters; older ones are told to update when an account's password has some |
@@ -50,10 +51,15 @@ underscores).
 | `latest_file` | next to `[update] latest_file` | where the updater leaves the newest version for the server |
 | `release_file` | any | a file that a release must have to count, for lists that also hold other things |
 | `newest_only` | 0 | 1: only the newest release may play, `update_minutes` after the updater first saw it. The two Full Spectrum Warrior titles have 1 |
-| `update_minutes` | 60 | the time that players have for the update. A `minimum` counts all the same, and at once |
+| `update_minutes` | 60 | the time that players have for the update. A `minimum` counts all the same, and at once. With 0 there is no such time, and `newest_only` also counts for a `latest` set by hand |
 | `outdated_news` | an English sentence | the news for builds that send no version while a `minimum` is set |
 | `cloud_bytes` | `[limits] cloud_bytes` | the largest cross-save of this title |
+| `relay_sessions_per_ip` | shared `[limits]` allowance | an independent per-address limit for this title, counting both endpoints once. The global relay count and traffic limits still apply |
 | `boards` and `board_...` | none | [leaderboards](#leaderboards) |
+| `about`, `platforms` | the module's | the website's text about the game, and its platforms (separated by commas) |
+| `project`, `repo`, `download` | the module's | the open-source project that people play the game with, and its links. `label` is the game's name, which lists, cards and friends show; the game's page names the project and says that it is not the owners' |
+| `icon` | the module's | a file with the picture beside the game's name: PNG, square, best 256 pixels, at most 512 KiB, read at the start. Without one the first letter of the name stands there |
+| `coming_soon` | the module's | 1: the game is not out yet, so the website shows no links. ReRun's has 1: set it to 0 when it is out |
 | `module` | chosen by name, else `generic` | the code behind the title |
 
 `[games]` with `NAME=KEY` lines, the first server's form, is the short way to write a title with every service. A
@@ -67,6 +73,8 @@ A game that needs more than settings gets a file in `crates/server/src/titles` w
 | Method | For |
 |---|---|
 | `defaults(name)` | what the configuration need not say: label, services, players, guest prefix, minimum, releases, `newest_only` |
+| `about()` | what people read: the texts, platforms, picture, project and links of the website's game list, names for modes and places, the achievements with their pictures |
+| `open_game(info)`, `star()` | what a host's report says, for the open games on the website |
 | `lists(info)` | whether a host's report belongs on the list |
 | `room(rest)` | which staging room names the game uses |
 | `operations(op)`, `operation(call)` | requests of its own on the account channel, numbers 128 to 255, with or without a signed-in account |
@@ -153,9 +161,11 @@ such names are on `accounts`; they work for the first server, too.
 
 - `warriorspy db migrate` tries the move on a copy, compares a digest of every row that existed before, and only then
   touches the file. `--dry-run` stops after the copy. Starting the server on an old file does the same upgrade.
-- `warriorspy db downgrade` removes all of that but the leaderboards. It refuses while the other tables hold something,
-  unless `--force`; on a server that people play on they always do. Leaderboards with rows (`title_board_...`) stay in the
-  file: no older server looks at them, and they are there again after the next move.
+- `warriorspy db downgrade` removes all of that but the leaderboards, the achievements, the avatars and the players' privacy. It
+  refuses while the other tables hold something,
+  unless `--force`; on a server that people play on they always do. Leaderboards with rows (`title_board_...`),
+  `title_achievements`, `title_avatars`, `title_privacy` and `title_rerun_profiles` stay in the file: no older server looks at them, and they
+  are there again after the next move.
 - A schema 6 can come when going back to the first server is no longer wanted.
 
 Password verifiers carry their own cost (`scrypt$16$8$2`). Accounts from before the encrypted channel
@@ -168,9 +178,15 @@ passwords with small letters correctly, too: it tries them as typed first.
 
 `title_names` holds former names until their time is over. `title_played` has a row for each account and title it was
 signed in to: first and last time and seconds, by the server's clock, at most `played_seconds` for one connection (a game
-that nobody turned off is not played). It is about time on this server; what someone plays offline is not known here.
-Nothing shows it to players yet. Whatever does must ask `services/activity.rs`, which decides who may see it: the
-account itself and its friends. Both go with the account, and a new name changes neither.
+that nobody turned off is not played). Connections to the chat count, and so do the reports of games (operation 13), also
+from games that are played without the network's players. `title_achievements` has a row for each achievement of an account
+in a title: when it was earned, the progress, and its single parts where a game counts some. `title_avatars` has the number
+of the picture chosen in a title, for the friends there and never for the website. All go with the account, and a new name
+changes none.
+
+Whatever shows this must ask `services/activity.rs`, which decides who may see it: the account itself, and whom the player
+chose (`title_privacy`: friends, everybody or nobody; without a row the friends). Blocked players see nothing. What an
+account does now is only in memory (`services/hub.rs`).
 
 `title_devices` holds the device keys: the key's hash, the account, and what the owner sees on the website (device,
 platform, since, last used). A row also names the time of the password it was made with and counts only while the
@@ -200,7 +216,10 @@ another program's change in the file, a disabled account or a result taken back 
   read it.
 - Updates need a signature by a key that is built into the program.
 - The website has no scripts except the panel's news preview, no foreign content, sessions as hashes, CSRF tokens,
-  and Origin checks. The panel answers 404 to everyone who is not an administrator.
+  and Origin checks. `services/activity.rs` alone decides who may see what an account plays, for the website and the
+  games; a page that is not for the visitor looks like one that does not exist. Whatever a host reports is text of a
+  stranger: a title's module picks known words out of it, and the page shows nothing else but the host's name, which
+  must be that of a player who is signed in. The panel answers 404 to everyone who is not an administrator.
 - The service runs without privileges, without write access outside its two folders, with a system call filter
   (`deploy/warriorspy.service`; `systemd-analyze security` gives it 1.4, "OK").
 - There is no `unsafe` in this repository (`unsafe_code = "forbid"`). The log never holds passwords, tickets or keys.
@@ -216,7 +235,7 @@ Everything a game can see is the same. These things are different on purpose:
 | Malformed web requests | the connection closes | 400 and a page |
 | Slow list requests | no time limit | 60 seconds |
 | A client that leaves while its password check waits | is checked anyway | gives up its place |
-| New limits | | `web_connections`, `cloud_transfers`, `dead_seconds`, `friend_lists`, `played_seconds`, `devices`, `device_days`, `board_results`, `board_reads`, `board_kept` |
+| New limits | | `web_connections`, `cloud_transfers`, `dead_seconds`, `friend_lists`, `activity_ops`, `played_seconds`, `devices`, `device_days`, `board_results`, `board_reads`, `board_kept` |
 | Leaving several rooms at once | announced in any order | in the order they were joined (the lobby counts too) |
 | Log times | local | UTC |
 | The panel's "Release" line | release and a hash of the sources | the same, with a hash of the program and this server's version |
@@ -238,7 +257,7 @@ Everything a game can see is the same. These things are different on purpose:
 | A lost packet while a player joins | the joining player's cookie and CONNECT are sent once; when one is lost, the join fails | both come again: the cookie until the host has it (at most four times, for at most eight players at a time), CONNECT whenever the player repeats the INIT of the control socket, which therefore has no acknowledgement of its own for twelve seconds. A challenge comes again as long as the host has not been sent more bytes than came from it. This helps games of 0.1.3, too |
 | Columns that begin with `ws_` | what the host reports | the server's own; empty when it does not know them |
 | Games played | not known | first and last time and time signed in, per account and title |
-| The website's start page | one game | names the games when several share the accounts |
+| The website | one game, the account | every game that shares the accounts, open games, players' pages, friends |
 | Leaderboards | none | operations 11 and 12, for titles that describe some |
 | Staging rooms of one connection | any number | four |
 | A friends list that did not change, or changes without a pause | is sent again each time | is sent once; what friends do is told ten times at once at most, then twice a second |

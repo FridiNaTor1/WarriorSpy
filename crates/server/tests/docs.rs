@@ -98,6 +98,11 @@ fn numbers_in_protocol() {
         (op::WHERE, "where"),
         (op::BOARD_RESULT, "hand in a result"),
         (op::BOARD_READ, "read a board"),
+        (op::PLAYING, "playing"),
+        (op::ACHIEVEMENTS, "achievements"),
+        (op::PLAYER, "player"),
+        (op::FRIENDS, "friends"),
+        (op::PRIVACY, "privacy"),
     ];
     for (number, name) in operations {
         assert!(PROTOCOL.contains(&format!("\n| {number} {name} |")), "{name}");

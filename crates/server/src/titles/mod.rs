@@ -6,14 +6,20 @@
 //! need no code: the [`generic`] module fits any game with rooms and listings. A title with rules of its own gets a
 //! module: a type that implements [`TitleModule`] and one line in [`MODULES`].
 
+pub mod about;
 pub mod fsw;
 pub mod generic;
+pub mod rerun;
 
 use crate::core::boards::Boards;
 use crate::core::ini::{Ini, Section};
+use crate::core::random;
 use crate::core::store::{Account, Store};
 use crate::core::versions::{Gate, Judged, NewestOnly, Version};
 use crate::{Error, Result};
+use about::{About, OpenGame};
+use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
 use warriorspy_proto::channel::{Status, op};
@@ -24,6 +30,7 @@ type Make = fn() -> Arc<dyn TitleModule>;
 /// Every module, with the name `module =` takes. The title names a module knows by itself follow.
 const MODULES: &[(&str, &[&str], Make)] = &[
     ("generic", &[], || Arc::new(generic::Generic)),
+    ("rerun", &["rerun"], || Arc::new(rerun::ReRun)),
     ("fsw", &[fsw::PAL], || Arc::new(fsw::FullSpectrumWarrior)),
     ("fswth", &[fsw::TEN_HAMMERS], || Arc::new(fsw::TenHammers)),
 ];
@@ -126,6 +133,21 @@ pub trait TitleModule: Send + Sync {
     /// The module's defaults for the title `name`.
     fn defaults(&self, name: &str) -> Defaults;
 
+    /// What people read about the game.
+    fn about(&self) -> &'static About {
+        &About::NOTHING
+    }
+
+    /// What a host's report says about its game, for the website's list.
+    fn open_game(&self, info: &Info) -> OpenGame {
+        about::open_game(info)
+    }
+
+    /// What a star at an open game means ([`OpenGame::starred`]).
+    fn star(&self) -> &'static str {
+        ""
+    }
+
     /// Whether a host's report belongs on the game list.
     fn lists(&self, _info: &Info) -> bool {
         true
@@ -156,6 +178,69 @@ fn is_word(c: u8) -> bool {
     c.is_ascii_alphanumeric() || c == b'_'
 }
 
+/// What the website says about a title: the module's texts ([`About`]) or the configuration's.
+#[derive(Clone, Debug)]
+pub struct Texts {
+    /// The title's name in addresses.
+    pub slug: String,
+    pub text: String,
+    pub platforms: String,
+    /// What it is played with, or empty.
+    pub project: String,
+    /// The project's links, or empty.
+    pub repo: String,
+    pub download: String,
+    /// It is not out yet: no links.
+    pub coming_soon: bool,
+    /// The picture beside the name, a PNG, or empty.
+    pub icon: Cow<'static, [u8]>,
+    /// Changes with the title's pictures: browsers keep them by their address.
+    pub pictures: String,
+}
+
+/// Bytes of a picture from the configuration at most.
+const MAX_ICON: u64 = 512 * 1024;
+
+fn read_icon(path: &str) -> std::result::Result<Vec<u8>, String> {
+    let wrong = |error: std::io::Error| error.to_string();
+    let known = std::fs::metadata(path).map_err(wrong)?;
+    if !known.is_file() || known.len() > MAX_ICON {
+        return Err(format!("not a file of at most {} KiB", MAX_ICON / 1024));
+    }
+    let picture = std::fs::read(path).map_err(wrong)?;
+    if picture.starts_with(b"\x89PNG\r\n\x1a\n") { Ok(picture) } else { Err("not a PNG picture".into()) }
+}
+
+impl Texts {
+    fn read(own: &Section, name: &str, about: &About) -> Result<Self> {
+        let text = |key: &str, usual: &str| own.text(key, usual).to_owned();
+        let link = |key: &str, usual: &str| {
+            let link = text(key, usual);
+            let valid = link.is_empty() || link.starts_with("https://") || link.starts_with("http://");
+            if valid { Ok(link) } else { Err(Error::Config(format!("title {name}: {key} must be a web address"))) }
+        };
+        let icon = match text("icon", "") {
+            path if path.is_empty() => Cow::Borrowed(about.icon),
+            path => {
+                Cow::Owned(read_icon(&path).map_err(|why| Error::Config(format!("title {name}: icon={path}: {why}")))?)
+            }
+        };
+        let mut pictures = Sha256::new_with_prefix(&icon);
+        about.achievements.iter().for_each(|one| pictures.update(one.picture));
+        Ok(Self {
+            slug: if about.slug.is_empty() { name } else { about.slug }.into(),
+            pictures: random::hex(&pictures.finalize()[..4]),
+            icon,
+            project: text("project", about.project),
+            text: text("about", about.text),
+            platforms: text("platforms", about.platforms),
+            repo: link("repo", about.repo)?,
+            download: link("download", about.download)?,
+            coming_soon: own.boolean("coming_soon", about.coming_soon)?,
+        })
+    }
+}
+
 /// One title as configured.
 pub struct Title {
     /// The protocol name, for example `fswps2pal`.
@@ -177,8 +262,13 @@ pub struct Title {
     pub outdated_news: String,
     /// Cross-save cap of this title instead of `[limits] cloud_bytes`.
     pub cloud_bytes: Option<u64>,
+    pub relay_sessions_per_ip: Option<u64>,
+    /// Optional region of the directory and relay, never a player's location.
+    pub region: String,
     /// The leaderboards, when the title describes some.
     pub boards: Option<Boards>,
+    /// What people read about it.
+    pub about: Texts,
     pub module: Arc<dyn TitleModule>,
 }
 
@@ -312,6 +402,24 @@ impl Titles {
         let newest_only = own.boolean("newest_only", defaults.newest_only)?;
         let newest_only = newest_only.then_some(NewestOnly { grace: (60.0 * minutes.max(0.0)) as i64 });
         let players = own.number("players", defaults.players as i64)?;
+        let relay_sessions_per_ip = own
+            .get("relay_sessions_per_ip")
+            .map(|_| {
+                let value = own.number("relay_sessions_per_ip", 0)?;
+                u64::try_from(value).map_err(|_| wrong("relay_sessions_per_ip must be nonnegative".into()))
+            })
+            .transpose()?;
+        let region = own.text("region", "");
+        if region.len() > 32 || !region.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b' ' | b'-')) {
+            return Err(wrong("region requires up to 32 ASCII letters, digits, spaces or hyphens".into()));
+        }
+        let mut about = Texts::read(own, name, module.about())?;
+        // Two titles of one module: the second has its own name in addresses.
+        let taken = |slug: &str| self.iter().any(|title| title.about.slug == slug);
+        if taken(&about.slug) {
+            let more = (2..).map(|number| format!("{name}-{number}"));
+            about.slug = std::iter::once(name.to_owned()).chain(more).find(|slug| !taken(slug)).unwrap_or_default();
+        }
         let title = Title {
             name: name.into(),
             label: own.text("label", &defaults.label).into(),
@@ -326,6 +434,8 @@ impl Titles {
             },
             guests: own.get("guests").map(Into::into).or(defaults.guests).filter(|prefix| !prefix.is_empty()),
             gate: Gate::new(minimum, latest, &latest_file, newest_only),
+            relay_sessions_per_ip,
+            region: region.into(),
             small_letters,
             releases: own.get("releases").map(Into::into).or(defaults.releases).filter(|url| !url.is_empty()),
             release_file: own.text("release_file", &defaults.release_file).into(),
@@ -337,6 +447,7 @@ impl Titles {
                 .transpose()?
                 .map(|n| n.max(0) as u64),
             boards: Boards::read(own)?,
+            about,
             module,
         };
         self.by_name.insert(name.as_bytes().to_vec(), self.list.len());
@@ -371,6 +482,27 @@ mod tests {
 
     fn read(text: &str) -> Result<Titles> {
         Titles::read(&Ini::parse(text).unwrap())
+    }
+
+    #[test]
+    fn a_title_can_require_the_newest_release_and_have_its_own_relay_budget() {
+        let titles = read(
+            "[title:rerun]\nkey=test\nplayers=64\nrelay_sessions_per_ip=64\nupdate_minutes=0\nlatest=1.5\n\
+                           [title:other]\nkey=test\nlatest=1.5\n",
+        )
+        .unwrap();
+        let title = titles.get(b"rerun").unwrap();
+        assert_eq!((title.players, title.relay_sessions_per_ip), (64, Some(64)));
+        assert_eq!(title.gate.needed(0), Version([1, 5, 0, 0]));
+        assert_eq!(title.gate.judge(Some("1.4.9"), 0).verdict, Verdict::Refused);
+        assert_eq!(title.gate.judge(Some("1.5"), 0).verdict, Verdict::Current);
+        assert_eq!(title.gate.judge(None, 0).verdict, Verdict::Refused);
+        let other = titles.get(b"other").unwrap();
+        assert_eq!(other.relay_sessions_per_ip, None);
+        assert_eq!(other.gate.judge(Some("1.4.9"), 0).verdict, Verdict::Outdated);
+        assert!(read("[title:bad]\nkey=test\nrelay_sessions_per_ip=-1").is_err());
+        assert!(read("[title:bad]\nkey=test\nregion=bad/region").is_err());
+        assert!(read("[title:bad]\nkey=test\nregion=123456789012345678901234567890123").is_err());
     }
 
     #[test]
@@ -459,6 +591,44 @@ mod tests {
             "[title:a]\nkey=x\nupdate_minutes=soon\n",
         ] {
             assert!(read(text).is_err(), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn every_title_has_an_address_and_a_picture_if_it_wants_one() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = |name: &str, bytes: &[u8]| {
+            std::fs::write(folder.path().join(name), bytes).unwrap();
+            folder.path().join(name).display().to_string()
+        };
+        let good = file("good.png", b"\x89PNG\r\n\x1a\nand more");
+        let titles = read(&format!(
+            "[title:test]\nkey=x\nmodule=rerun\n[title:rerun]\nkey=x\nproject=Mine\n[title:again]\nkey=x\nmodule=rerun\n\
+             icon={good}\n[title:plain]\nkey=x\n[games]\nfswps2pal=x\nfswth=x\n"
+        ))
+        .unwrap();
+        let of = |name: &str| &titles.get(name.as_bytes()).unwrap().about;
+        assert_eq!(
+            ["test", "rerun", "again", "plain"].map(|name| of(name).slug.as_str()),
+            ["rerun", "rerun-2", "again", "plain"]
+        );
+        assert_eq!(
+            ["test", "rerun", "plain", "fswth"].map(|name| of(name).project.as_str()),
+            ["ReRun", "Mine", "", "FSWLauncher"]
+        );
+        for name in ["test", "fswps2pal", "fswth"] {
+            assert!(of(name).icon.starts_with(b"\x89PNG") && of(name).pictures.len() == 8, "{name}");
+        }
+        assert!(of("plain").icon.is_empty() && of("again").icon.ends_with(b"and more"));
+        assert_ne!(of("test").pictures, of("again").pictures, "other pictures, another address");
+        for (_, _, make) in MODULES {
+            let module = make();
+            assert!(module.about().achievements.iter().all(|one| one.id != "icon"));
+        }
+        let text = file("text.png", b"<svg>");
+        let large = file("large.png", &[0x89; 600 * 1024]);
+        for bad in [&text, &large, "/dev/zero", "/no/such/file", "/"] {
+            assert!(read(&format!("[title:a]\nkey=x\nicon={bad}\n")).is_err(), "{bad}");
         }
     }
 
