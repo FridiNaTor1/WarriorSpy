@@ -28,15 +28,19 @@ pub use friends::{Invite, MAX_FRIENDS, Relation, RequestResult};
 pub use names::Renamed;
 pub use played::Record;
 
+use crate::core::metrics::Counter;
 use crate::{Error, Result};
 use rusqlite::Connection;
 use std::cell::RefCell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
+
+/// What the journal keeps of its size after a large change, in bytes.
+const JOURNAL: u32 = 1 << 20;
 
 pub struct Store {
     db: Connection,
@@ -58,9 +62,12 @@ impl Store {
             .map_err(|error| Error::Config(format!("Cannot open the database {}: {error}", path.display())))?;
         db.busy_timeout(Duration::from_secs(5))?;
         db.pragma_update(None, "foreign_keys", true)?;
-        // A change is on the disk before anyone hears of it, also through a power cut. EXTRA also syncs the folder
-        // after the journal is deleted; with FULL a power cut right then would take back the last change.
+        // A change is on the disk before anyone hears of it, also through a power cut. The journal stays, and its
+        // cleared and synced header ends a change: making and deleting the file each time takes the disk about four
+        // times as long. EXTRA is for a connection that cannot keep it: that one syncs the folder after deleting it.
         db.pragma_update(None, "synchronous", "EXTRA")?;
+        db.pragma_update_and_check(None, "journal_mode", "PERSIST", |_| Ok(()))?;
+        db.pragma_update_and_check(None, "journal_size_limit", JOURNAL, |_| Ok(()))?;
         Ok(Self { db, orders: RefCell::default() })
     }
 
@@ -94,6 +101,16 @@ type Job = Box<dyn FnOnce(&mut Store) + Send>;
 #[derive(Clone)]
 pub struct Db {
     jobs: mpsc::Sender<Job>,
+    times: Arc<Times>,
+}
+
+/// What the database thread did since the start: jobs, the microseconds they waited for it and those they took. A slow
+/// disk shows here first.
+#[derive(Default)]
+pub struct Times {
+    pub jobs: Counter,
+    pub waited: Counter,
+    pub worked: Counter,
 }
 
 impl Db {
@@ -107,7 +124,11 @@ impl Db {
                 }
             }
         })?;
-        Ok((Self { jobs }, thread))
+        Ok((Self { jobs, times: Arc::default() }, thread))
+    }
+
+    pub fn times(&self) -> &Times {
+        &self.times
     }
 
     /// Runs `job` on the database thread and waits for its result. A database error is logged here.
@@ -116,9 +137,15 @@ impl Db {
         job: impl FnOnce(&mut Store) -> Result<R> + Send + 'static,
     ) -> Result<R> {
         let (answer, result) = oneshot::channel();
+        let (times, asked) = (Arc::clone(&self.times), Instant::now());
         self.jobs
             .send(Box::new(move |store| {
-                let _ = answer.send(job(store));
+                let begin = Instant::now();
+                let done = job(store);
+                times.jobs.one();
+                times.waited.add(begin.duration_since(asked).as_micros() as u64);
+                times.worked.add(begin.elapsed().as_micros() as u64);
+                let _ = answer.send(done);
             }))
             .map_err(|_| Error::Stopped)?;
         let result = result.await.map_err(|_| Error::Stopped)?;
@@ -152,11 +179,36 @@ pub(crate) fn fill(store: &Store) -> Result<()> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_journal_stays_and_is_cleared() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("accounts.sqlite3");
+        let mut store = Store::open(&path).unwrap();
+        let verifier = crate::core::password::Verifier::new(b"x", crate::core::password::scheme(1)).unwrap();
+        let create = |store: &mut Store, nick| store.create("fsw", nick, &verifier, Default::default()).unwrap();
+        create(&mut store, "One").unwrap();
+        let journal = std::fs::read(folder.path().join("accounts.sqlite3-journal")).unwrap();
+        assert!(journal.len() <= JOURNAL as usize && journal[..28] == [0; 28], "there is nothing to take back");
+        // The first server and the commands open the file in their own way, also beside this one.
+        assert_eq!(Store::connect_read_only(&path).unwrap().count().unwrap(), 1);
+        let first = Connection::open(&path).unwrap();
+        first.execute("UPDATE accounts SET created=1", []).unwrap();
+        create(&mut store, "Two").unwrap();
+        assert_eq!(store.count().unwrap(), 2);
+    }
+
     #[tokio::test]
     async fn the_thread_survives_a_failing_job() {
         let (db, thread) = Db::start(test_store()).unwrap();
         assert!(matches!(db.call(|_| -> Result<()> { panic!("on purpose") }).await, Err(Error::Stopped)));
         assert_eq!(db.call(|store| store.count()).await.unwrap(), 0);
+        let slow = |_: &mut Store| {
+            std::thread::sleep(Duration::from_millis(5));
+            Ok(())
+        };
+        db.call(slow).await.unwrap();
+        assert_eq!(db.times().jobs.get(), 2, "the one that failed has no time");
+        assert!(db.times().worked.get() >= 5000);
         drop(db);
         thread.join().unwrap();
     }

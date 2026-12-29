@@ -30,10 +30,11 @@ macro_rules! limits {
 }
 
 limits! {
-    /// Simultaneous TCP connections, all services.
-    clients = 4096,
+    /// Simultaneous TCP connections, all services. Below the unit's LimitNOFILE, and what they need at worst below its
+    /// MemoryMax.
+    clients = 6000,
     /// Simultaneous TCP connections from one address.
-    clients_per_ip = 64,
+    clients_per_ip = 160,
     /// Seconds until a connection ends whose computer does not answer any more.
     dead_seconds = 120,
     /// Peer lines per connection (burst 2x).
@@ -47,15 +48,15 @@ limits! {
     /// Days a device key lasts when it is not used.
     device_days = 180,
     /// New accounts per address.
-    accounts_per_hour = 10,
+    accounts_per_hour = 30,
     /// New accounts per address.
-    accounts_per_day = 30,
+    accounts_per_day = 60,
     /// Database size cap.
     accounts_total = 100_000,
-    /// Concurrent password checks (64 MiB each).
+    /// Concurrent password checks (64 MiB each), no more than there are processor cores.
     password_checks = 4,
     /// Encrypted account channel handshakes per address (burst 5x).
-    handshakes_per_ip = 20,
+    handshakes_per_ip = 60,
     /// Website requests per address (burst 6x).
     web_requests = 10,
     /// Simultaneous website connections (behind the proxy they all come from one address).
@@ -71,7 +72,7 @@ limits! {
     /// NAT negotiations in progress.
     nat_sessions = 4096,
     /// Relay sessions.
-    relay_sessions = 1024,
+    relay_sessions = 4096,
     /// Relay sessions of one address.
     relay_sessions_per_ip = 32,
     /// Bytes per second per player (burst 2 s).
@@ -270,7 +271,7 @@ mod tests {
     fn limits_come_from_the_configuration() {
         let ini = Ini::parse("[limits]\nclients = 7\n").unwrap();
         let limits = Limits::read(&ini).unwrap();
-        assert_eq!((limits.clients, limits.clients_per_ip), (7, 64));
+        assert_eq!((limits.clients, limits.clients_per_ip), (7, 160));
         assert!(Limits::read(&Ini::parse("[limits]\nclients=x\n").unwrap()).is_err());
     }
 }

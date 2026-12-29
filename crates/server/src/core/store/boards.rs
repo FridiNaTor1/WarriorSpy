@@ -1030,10 +1030,12 @@ mod tests {
     #[test]
     fn a_disk_without_room_for_the_journal_counts_nothing() {
         let folder = tempfile::tempdir().unwrap();
-        let mut store = Store::open(&folder.path().join("accounts.sqlite3")).unwrap();
-        let id = players(&mut store, 1)[0];
+        let path = folder.path().join("accounts.sqlite3");
+        let id = players(&mut Store::open(&path).unwrap(), 1)[0];
         // The journal cannot be made: its name leads into a folder that is not there.
         let journal = folder.path().join("accounts.sqlite3-journal");
+        std::fs::remove_file(&journal).unwrap();
+        let mut store = Store::connect(&path).unwrap();
         std::os::unix::fs::symlink(folder.path().join("none/journal"), &journal).unwrap();
         let error = store.hand_in(RACE, &example(), id, &result(1, "10", ""), 5, 5).unwrap_err();
         assert!(error.cannot_store(), "{error}");

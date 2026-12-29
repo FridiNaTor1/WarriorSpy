@@ -30,6 +30,9 @@ const OFFER_PAUSE: Duration = Duration::from_millis(500);
 /// 30 times, twice a second: whose partner is late must have the acknowledgement before.
 const NO_ACK: Duration = Duration::from_secs(12);
 
+/// The most that a relay frame costs of its address's budget.
+const MOST_FRAME_COST: f64 = 0.05;
+
 /// One negotiation. Arrays are per side: 0 the guest, 1 the host.
 struct Session {
     started: Instant,
@@ -111,7 +114,18 @@ pub struct Negotiator {
     gate: Arc<Gate>,
     metrics: Arc<Metrics>,
     restart: Arc<Restart>,
+    /// What a relay frame costs of its address's budget.
+    frame_cost: f64,
     tables: Mutex<Tables>,
+}
+
+/// So little that one address may send everything the sessions it can have may send: whoever hosts 63 players over the
+/// relay sends more frames than any other player packets. Each session has a budget of its own.
+fn frame_cost(titles: &Titles, limits: &Limits) -> f64 {
+    let own = titles.iter().filter_map(|title| title.relay_sessions_per_ip);
+    let sessions = own.chain([limits.relay_sessions_per_ip]).max().unwrap_or_default();
+    let frames = sessions.saturating_mul(limits.relay_packets).max(1);
+    (limits.udp_packets_per_ip as f64 / frames as f64).min(MOST_FRAME_COST)
 }
 
 impl Negotiator {
@@ -124,8 +138,9 @@ impl Negotiator {
         restart: Arc<Restart>,
     ) -> Self {
         let total = Bucket::new(limits.relay_total, limits.relay_total);
+        let frame_cost = frame_cost(&titles, &limits);
         let tables = Mutex::new(Tables { sessions: HashMap::new(), relays: HashMap::new(), total });
-        Self { socket, titles, limits, gate, metrics, restart, tables }
+        Self { socket, titles, limits, gate, metrics, restart, frame_cost, tables }
     }
 
     pub fn run(&self, stop: &AtomicBool) {
@@ -169,8 +184,7 @@ impl Negotiator {
     /// One datagram. Public for the fuzzer.
     pub fn packet(&self, packet: &[u8], from: SocketAddrV4) {
         let Some(kind) = natneg::kind(packet) else { return };
-        // Relay frames are paid for by the session's own budget.
-        if !self.gate.admit(*from.ip(), if kind == RELAY_DATA { 0.05 } else { 1.0 }) {
+        if !self.gate.admit(*from.ip(), if kind == RELAY_DATA { self.frame_cost } else { 1.0 }) {
             return;
         }
         let Some(parsed) = natneg::parse(packet) else { return };
@@ -379,4 +393,28 @@ fn close(tables: &mut Tables, token: Token, why: &str) {
         (host + guest) as f64 * 8.0 / seconds / 1000.0,
         relay.peak as f64 * 8.0 / 1000.0
     );
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use crate::core::ini::Ini;
+
+    #[test]
+    fn an_address_may_send_what_its_sessions_may() {
+        let limits = Limits::default();
+        let cost = |text: &str, limits: &Limits| frame_cost(&Titles::read(&Ini::parse(text).unwrap()).unwrap(), limits);
+        for (text, sessions) in
+            [("[games]\na=1\n", limits.relay_sessions_per_ip), ("[title:a]\nkey=1\nrelay_sessions_per_ip=64\n", 64)]
+        {
+            let second = cost(text, &limits) * (sessions * limits.relay_packets) as f64;
+            assert!(second <= limits.udp_packets_per_ip as f64 + 1e-6, "{text}: {second}");
+        }
+        // Few sessions or none do not make a frame dear, nor free.
+        for sessions in [0, 1] {
+            let limits = Limits { relay_sessions_per_ip: sessions, ..Limits::default() };
+            assert!((cost("[games]\na=1\n", &limits) - MOST_FRAME_COST).abs() < 1e-9);
+        }
+    }
 }

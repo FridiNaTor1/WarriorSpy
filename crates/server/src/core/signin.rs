@@ -9,22 +9,35 @@ use crate::core::versions::Version;
 use crate::core::{logging, random};
 use crate::titles::Title;
 use crate::{Error, Result, lock};
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use subtle::ConstantTimeEq;
 use tokio::sync::Semaphore;
 use warriorspy_proto::channel::Status;
 use zeroize::Zeroizing;
 
 /// How long a sign-in's ticket admits its account to the chat service, once.
 const TICKET_LIFE: Duration = Duration::from_secs(60);
+/// How long the sign-in after making an account needs no second slow check.
+const FRESH_LIFE: Duration = Duration::from_secs(60);
 
 struct Ticket {
     expires: Instant,
     title: String,
     pass: Pass,
+}
+
+/// A password that was hashed a moment ago to make its account. A game signs in right after that: when many new players
+/// come at the same time, the same work a second time would be half of all there is.
+struct Fresh {
+    expires: Instant,
+    ip: IpAddr,
+    /// Of the password, the verifier's salt and this process's secret: of no use to anybody without its memory.
+    mark: [u8; 32],
 }
 
 /// What a ticket admits to the chat service.
@@ -76,6 +89,9 @@ pub struct SignIn {
     created_hour: Mutex<Window<IpAddr>>,
     created_day: Mutex<Window<IpAddr>>,
     tickets: Mutex<HashMap<[u8; 32], Ticket>>,
+    /// By account.
+    fresh: Mutex<HashMap<i64, Fresh>>,
+    secret: [u8; 32],
 }
 
 /// A password check for a client that may leave in the middle of it (its future is dropped). Waiting in the queue
@@ -107,7 +123,9 @@ impl<F: FnMut()> Drop for Attempt<F> {
 impl SignIn {
     pub fn new(db: Db, limits: Arc<Limits>, metrics: Arc<Metrics>, internet: bool, cost: u8) -> Self {
         let handshakes = Buckets::new(limits.handshakes_per_ip, limits.handshakes_per_ip * 5);
-        let checks = Arc::new(Semaphore::new(limits.password_checks.clamp(1, 64) as usize));
+        // More at a time than there are cores take more memory and are ready no sooner.
+        let cores = std::thread::available_parallelism().map_or(1, usize::from);
+        let checks = Arc::new(Semaphore::new((limits.password_checks.clamp(1, 64) as usize).min(cores)));
         Self {
             db,
             limits,
@@ -121,6 +139,8 @@ impl SignIn {
             created_hour: Mutex::new(Window::new(3600)),
             created_day: Mutex::new(Window::new(86_400)),
             tickets: Mutex::default(),
+            fresh: Mutex::default(),
+            secret: random::bytes(),
         }
     }
 
@@ -154,6 +174,23 @@ impl SignIn {
         let scheme = scheme.map_or_else(|| password::scheme(self.cost), Into::into);
         let password = Zeroizing::new(password.to_vec());
         self.work(started, move || Verifier::new(&password, scheme)).await
+    }
+
+    fn mark(&self, salt: &[u8], password: &[u8]) -> [u8; 32] {
+        Sha256::new().chain_update(self.secret).chain_update(salt).chain_update(password).finalize().into()
+    }
+
+    /// Whether this address made the account with this password just now. Once: whatever the answer, the next time the
+    /// verifier decides.
+    fn just_made(&self, ip: IpAddr, account: &Account, password: &[u8]) -> bool {
+        let known = {
+            let mut fresh = lock(&self.fresh);
+            fresh.get(&account.id).is_some_and(|known| known.ip == ip).then(|| fresh.remove(&account.id)).flatten()
+        };
+        known.is_some_and(|known| {
+            let same = known.mark.ct_eq(&self.mark(&account.verifier.salt, password));
+            known.expires >= Instant::now() && bool::from(same)
+        })
     }
 
     fn locked(&self, ip: IpAddr, guessed: &Guessed) -> bool {
@@ -225,7 +262,12 @@ impl SignIn {
         let account = account.filter(|account| form == Form::Plain || account.verifier.scheme == password::LEGACY);
         let mut right = None;
         let attempt = Attempt::new(|| self.failed(ip, guessed.clone()));
-        if let Some(account) = &account {
+        if let Some(account) = &account
+            && form == Form::Plain
+            && self.just_made(ip, account, password)
+        {
+            right = Some(Zeroizing::new(password.to_vec()));
+        } else if let Some(account) = &account {
             let letters = if form == Form::Plain { account.letters } else { Letters::Capitals };
             for candidate in password::candidates(password, letters) {
                 let verifier = account.verifier.clone();
@@ -363,6 +405,7 @@ impl SignIn {
             return Self::refuse_creation(ip);
         }
         count();
+        let mark = self.mark(&verifier.salt, password);
         let id = match self.db.call(move |store| store.create(&realm, &nick, &verifier, letters)).await {
             Ok(Some(id)) => id,
             Ok(None) => return Ok(Err(Status::Taken)),
@@ -371,6 +414,9 @@ impl SignIn {
             Err(error) => return Err(error),
         };
         self.metrics.accounts_created.one();
+        if !original {
+            lock(&self.fresh).insert(id, Fresh { expires: Instant::now() + FRESH_LIFE, ip, mark });
+        }
         log::info!("account {id} created from {ip}{}", if original { " (clear-text request)" } else { "" });
         Ok(Ok(id))
     }
@@ -421,6 +467,7 @@ impl SignIn {
         lock(&self.account_failures).tidy();
         lock(&self.created_hour).tidy();
         lock(&self.created_day).tidy();
+        lock(&self.fresh).retain(|_, fresh| fresh.expires >= Instant::now());
     }
 }
 
@@ -434,6 +481,12 @@ mod tests {
     fn sign_in(limits: Limits, internet: bool) -> SignIn {
         let (db, _) = Db::start(test_store()).unwrap();
         SignIn::new(db, Arc::new(limits), Arc::default(), internet, 4)
+    }
+
+    /// Nobody else can have a password checked while this is held.
+    async fn all_checks(sign_in: &SignIn) -> tokio::sync::OwnedSemaphorePermit {
+        let all = sign_in.checks.available_permits() as u32;
+        Arc::clone(&sign_in.checks).acquire_many_owned(all).await.unwrap()
     }
 
     const IP: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 0, 1));
@@ -451,6 +504,38 @@ mod tests {
         assert_eq!(wrong(b"CAPS1234").await.unwrap().err(), Some(Status::Limited));
         let other = IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 0, 2));
         assert!(sign_in.check(other, "fsw", "CAPS", b"CAPS1234", false).await.unwrap().is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_new_account_signs_in_without_a_second_check() {
+        let (db, _) = Db::start(test_store()).unwrap();
+        let sign_in = SignIn::new(db, Arc::new(Limits::default()), Arc::default(), true, 4);
+        let other = IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 0, 2));
+        let make = async |nick: &str| {
+            sign_in.create(IP, "fsw", nick, b"SeCret12", Letters::Small, false).await.unwrap().ok().unwrap();
+        };
+        let brief = Duration::from_millis(100);
+        // Whether the answer comes while no slow check may run.
+        let check = async |ip, nick: &str, password: &[u8]| {
+            let _all = all_checks(&sign_in).await;
+            let checking = sign_in.check(ip, "fsw", nick, password, false);
+            tokio::time::timeout(brief, checking).await.ok().map(|answer| answer.unwrap().err())
+        };
+        make("One").await;
+        assert_eq!(check(other, "One", b"SeCret12").await, None, "only for the address that made it");
+        assert_eq!(check(IP, "ONE", b"SeCret12").await, Some(None));
+        assert_eq!(check(IP, "One", b"SeCret12").await, None, "only once");
+        make("Two").await;
+        assert_eq!(check(IP, "Two", b"SECRET12").await, None, "a wrong one is checked like any other");
+        assert_eq!(check(IP, "Two", b"SeCret12").await, None, "and leaves nothing behind");
+        make("Three").await;
+        let wrong = sign_in.check(IP, "fsw", "Three", b"SECRET12", false).await.unwrap().err();
+        assert_eq!((wrong, lock(&sign_in.failures).count(&IP)), (Some(Status::Denied), 1));
+        make("Four").await;
+        lock(&sign_in.fresh).values_mut().for_each(|fresh| fresh.expires = Instant::now() - brief);
+        assert_eq!(check(IP, "Four", b"SeCret12").await, None, "too late");
+        sign_in.tidy();
+        assert!(lock(&sign_in.fresh).is_empty());
     }
 
     #[tokio::test]
@@ -492,7 +577,7 @@ mod tests {
         let sign_in = SignIn::new(db, Arc::new(Limits::default()), Arc::default(), true, 14);
         sign_in.create(IP, "fsw", "SLOW", b"SLOWPASS", Letters::AnyCase, false).await.unwrap().ok().unwrap();
         let failures = || lock(&sign_in.failures).count(&IP);
-        let all = Arc::clone(&sign_in.checks).acquire_many_owned(4).await.unwrap();
+        let all = all_checks(&sign_in).await;
         let brief = std::time::Duration::from_millis(20);
         let queued = tokio::time::timeout(brief, sign_in.check(IP, "fsw", "SLOW", b"WRONG", false)).await;
         assert!(queued.is_err() && failures() == 0, "waiting costs nothing");

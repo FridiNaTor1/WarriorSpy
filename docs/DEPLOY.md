@@ -28,12 +28,14 @@ runs no game code.
 The website itself listens on 127.0.0.1:8090. Do not open that port. Outgoing HTTPS to `api.github.com` and GitHub's
 download hosts is for the updates.
 
-Memory: about 20 MB with 400 players. Each password check takes 64 MiB for about a sixth of a second; four run at a
-time (`password_checks`) and the rest waits in line, so 2000 players who sign in at the same moment need no more than
-200. Measured with those 2000 and eight saves of 16 MiB at once: 362 MB at most. By its limits the server cannot need
-more than about 950 MB (four checks, eight saves on their way, 4096 connections that all stop reading), and the unit
-allows 1 GB. **Keep 1 GB free for it.** One processor core checks about six passwords a second; a device key needs no
-such check. A relayed pair of players costs about 25 to 40 KB/s for each player; players who reach each other cost
+Memory: about 20 MB with 400 players. Each password check takes 64 MiB for about a sixth of a second; four run at a time
+(`password_checks`; no more than there are cores) and the rest waits in line, so 2000 players who sign in at the same
+moment need no more than 200. Measured with those 2000 and eight saves of 16 MiB at once: 362 MB at most. By its limits
+the server cannot need more than about 1200 MB (four checks, eight saves on their way, 6000 connections that all stop
+reading), and the unit allows 1280. **Keep 1280 MB free for it**, or set `clients=2000` on a smaller machine: then it is
+about 700. One processor core checks about six passwords a second, an old or rented one two or three; a device key needs
+no such check. More checks at a time than four help only with more than four cores and many hundreds of new players in
+one minute. A relayed pair of players costs about 25 to 40 KB/s for each player; players who reach each other cost
 nothing after the first seconds.
 
 Over months the number in `ps` rises slowly, by about 10 MB for each 90,000 requests (sign-ins, leaderboard results and
@@ -165,8 +167,9 @@ add its section and restart. `[versions]` (`minimum`, `latest`) is the first ser
 | `admin_hours` | 12 | how long after a sign-in the panel opens |
 
 `[metrics]` (`bind`, default 127.0.0.1, and `port`, default 9105) turns on numbers for Prometheus: connections, players,
-rooms, games on the list and how many of them are measured, sign-ins, refusals, relay traffic. Only loopback and
-private addresses are allowed.
+rooms, games on the list and how many of them are measured, sign-ins, refusals, relay traffic, and how long the
+database's work waited for its thread (`database_waited_microseconds` by `database_jobs`: a slow disk shows there
+first). Only loopback and private addresses are allowed.
 
 `[ports]` (`master`, `natneg`, `account`, `chat`, `list`) moves the game services. Released games expect the defaults.
 
@@ -308,8 +311,9 @@ sudo /opt/warriorspy/current/bin/warriorspy db backup /etc/warriorspy/server.ini
 sudo cp -p /var/lib/warriorspy/account.key /etc/warriorspy/server.ini /root/
 ```
 
-To restore: stop the service, copy the file over `accounts.sqlite3`, start it. `warriorspy db check FILE` reads a whole
-database and reports what is wrong with it.
+To restore: stop the service, delete `accounts.sqlite3-journal` if it is there (it belongs to the database that you
+replace), copy the file over `accounts.sqlite3`, start the service. `warriorspy db check FILE` reads a whole database
+and reports what is wrong with it.
 
 ## Health and logs
 
@@ -355,19 +359,19 @@ Many refusals from one address are abuse, or many players behind one address: se
 
 | Key | Default | |
 |---|---:|---|
-| `clients` | 4096 | Simultaneous TCP connections, all services |
-| `clients_per_ip` | 64 | Simultaneous TCP connections from one address |
+| `clients` | 6000 | Simultaneous TCP connections, all services |
+| `clients_per_ip` | 160 | Simultaneous TCP connections from one address |
 | `dead_seconds` | 120 | Seconds until a connection ends whose computer does not answer any more; the player can then sign in again |
 | `chat_lines` | 20 | Peer lines per connection (burst 2x) |
 | `login_failures` | 15 | Failed logins per address per 10 minutes |
 | `account_failures` | 20 | Failed logins per account per 10 minutes |
 | `devices` | 10 | Device keys per account; the one unused for the longest time makes room |
 | `device_days` | 180 | Days a device key lasts when it is not used |
-| `accounts_per_hour` | 10 | New accounts per address |
-| `accounts_per_day` | 30 | New accounts per address |
+| `accounts_per_hour` | 30 | New accounts per address |
+| `accounts_per_day` | 60 | New accounts per address |
 | `accounts_total` | 100000 | Database size cap |
-| `password_checks` | 4 | Concurrent password checks (64 MiB each) |
-| `handshakes_per_ip` | 20 | Encrypted account channel handshakes per address (burst 5x) |
+| `password_checks` | 4 | Concurrent password checks (64 MiB each), no more than there are processor cores |
+| `handshakes_per_ip` | 60 | Encrypted account channel handshakes per address (burst 5x) |
 | `web_requests` | 10 | Website requests per address (burst 6x); pictures and other files count a tenth |
 | `web_connections` | 256 | Simultaneous website connections (behind the proxy they all come from one address); one visitor gets a quarter |
 | `rooms` | 2048 | Staging rooms, parties too |
@@ -375,7 +379,7 @@ Many refusals from one address are abuse, or many players behind one address: se
 | `hosts_per_ip` | 32 | Game listings from one address |
 | `udp_packets_per_ip` | 200 | QR2 / NAT packets from one address |
 | `nat_sessions` | 4096 | NAT negotiations in progress |
-| `relay_sessions` | 1024 | Relay sessions |
+| `relay_sessions` | 4096 | Relay sessions |
 | `relay_sessions_per_ip` | 32 | Relay sessions of one address |
 | `relay_rate` | 131072 | Bytes per second per player (burst 2 s) |
 | `relay_packets` | 400 | Datagrams per second per player |
@@ -397,7 +401,8 @@ Many refusals from one address are abuse, or many players behind one address: se
 | `admin_ops` | 2 | Admin panel actions per admin (burst 10x) |
 
 Mobile carriers put many customers behind one public address. If the log refuses an address that is clearly a
-carrier's, raise `clients_per_ip`, `accounts_per_hour`, `hosts_per_ip` and `relay_sessions_per_ip`.
+carrier's, raise `clients_per_ip`, `accounts_per_hour`, `hosts_per_ip` and `relay_sessions_per_ip`. Before an evening
+with hundreds of players see `docs/LOAD.md`: what a server takes, what gives way first, and settings for it.
 
 ## Security
 

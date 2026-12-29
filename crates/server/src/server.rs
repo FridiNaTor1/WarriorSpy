@@ -376,6 +376,7 @@ async fn serve_metrics(shared: Arc<Shared>, listener: TcpListener) {
             continue;
         }
         let Ok(status) = shared.status().await else { continue };
+        let times = shared.db.times();
         let gauges = [
             ("connected", status.connections),
             ("online", status.online as u64),
@@ -386,6 +387,9 @@ async fn serve_metrics(shared: Arc<Shared>, listener: TcpListener) {
             ("relays", status.relays as u64),
             ("accounts", status.accounts.unsigned_abs()),
             ("missions", status.missions as u64),
+            ("database_jobs", times.jobs.get()),
+            ("database_waited_microseconds", times.waited.get()),
+            ("database_worked_microseconds", times.worked.get()),
         ];
         let body = metrics::render(&shared.metrics, &gauges);
         let answer = format!(

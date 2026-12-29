@@ -57,6 +57,8 @@ to start from.
 | [ARCHITECTURE.md](docs/ARCHITECTURE.md) | the parts, how a title plugs in, the database, what differs from the first server |
 | [PROTOCOL.md](docs/PROTOCOL.md) | every message, for people who write clients |
 | [DEPLOY.md](docs/DEPLOY.md) | installing, the website, updates, limits, logs |
+| [LOAD.md](docs/LOAD.md) | how many players a server takes, as measured, and settings for a big evening |
+| [CHANGELOG.md](CHANGELOG.md) | what is new, for people who run a server |
 | [THIRD-PARTY.md](docs/THIRD-PARTY.md) | the libraries inside a release |
 
 ## Tests

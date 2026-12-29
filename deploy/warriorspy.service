@@ -46,7 +46,7 @@ SystemCallErrorNumber=EPERM
 CapabilityBoundingSet=
 RestrictAddressFamilies=AF_INET AF_UNIX
 LimitNOFILE=8192
-MemoryMax=1G
+MemoryMax=1280M
 TasksMax=64
 
 [Install]

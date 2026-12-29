@@ -18,4 +18,5 @@ socket2 = "0.6"
 
 [dev-dependencies]
 tempfile = "3"
+tokio = { version = "1.55", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 sha2 = { version = "0.11", default-features = false }
