@@ -84,13 +84,15 @@ fn nobody_hosts_in_the_name_of_somebody_else() {
         server.register(nick, PASSWORD);
     }
     let mut alpha = plays(&server, "Alpha");
-    let _bravo = plays(&server, "Bravo");
+    let mut bravo = plays(&server, "Bravo");
+    bravo.send("JOIN #GSP!rerun!party_1 ").unwrap();
+    bravo.until(" 366 ").unwrap();
     alpha.send("JOIN #GSP!rerun!room1 ").unwrap();
     alpha.until(" 366 ").unwrap();
     let _games = [reports(&server, "Alpha"), reports(&server, "Bravo"), reports(&server, "Alpha")];
     let page = Browser::default().get(&server, "/games/rerun");
     assert!(page.contains("<b>3</b> open games"), "{page}");
-    assert!(!page.contains("Bravo"), "is signed in, but has no room");
+    assert!(!page.contains("Bravo"), "is signed in and leads a party, but has no game's room");
     assert_eq!(page.matches(">Alpha<").count(), 1, "nobody hosts two games");
     assert!(page.find(">Alpha<").unwrap() < page.find("A player").unwrap(), "whom the server knows comes first");
 }

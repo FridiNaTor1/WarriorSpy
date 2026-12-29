@@ -150,16 +150,22 @@ impl Player {
         self.version.is_some_and(|version| version < self.title.gate.needed(clock::unix()))
     }
 
+    /// The staging room of its game. A party is none.
     fn staging(&self) -> Option<&str> {
         let lobby = self.title.lobby();
-        self.rooms.iter().find(|room| **room != lobby).map(String::as_str)
+        self.rooms.iter().find(|room| **room != lobby && !self.title.is_party(room)).map(String::as_str)
     }
 
-    /// 0 the menus, 1 the title's lobby, 2 a staging room, 3 a mission.
+    fn party(&self) -> Option<&str> {
+        self.rooms.iter().find(|room| self.title.is_party(room)).map(String::as_str)
+    }
+
+    /// 0 the menus, 1 the title's lobby, 2 a staging room, 3 a mission, 4 a party and no game.
     fn activity(&self) -> u8 {
         match self.staging() {
             Some(_) if self.mission => 3,
             Some(_) => 2,
+            None if self.party().is_some() => 4,
             None => u8::from(!self.rooms.is_empty()),
         }
     }
@@ -292,6 +298,8 @@ struct Room {
     by_nick: HashMap<String, u64>,
     next: u64,
     password: Option<String>,
+    /// In a party: the accounts that may come back, because they were in it and nobody removed them.
+    known: HashSet<i64>,
 }
 
 impl Room {
@@ -385,6 +393,8 @@ pub enum JoinRefusal {
     WrongPassword,
     /// An invite's token for a room that is gone.
     InviteExpired,
+    /// A party that did not invite the player.
+    Uninvited,
 }
 
 /// What a player tells its friends about itself.
@@ -413,6 +423,8 @@ pub struct Viewer {
     pub title: String,
     /// The title's players have avatars.
     pub avatars: bool,
+    /// The title has parties.
+    pub parties: bool,
     pub nick: String,
     pub out: Outbox,
 }
@@ -714,7 +726,8 @@ impl Hub {
         let state = lock(&self.state);
         let host = |(name, room): (&String, &Room)| {
             let player = state.players.get(&room.host()?.connection)?;
-            (player.title.name == title && *name != player.title.lobby()).then(|| player.nick.to_lowercase())
+            let game = *name != player.title.lobby() && !player.title.is_party(name);
+            (player.title.name == title && game).then(|| player.nick.to_lowercase())
         };
         state.rooms.iter().filter_map(host).collect()
     }
@@ -763,6 +776,16 @@ impl Hub {
         {
             return Err(JoinRefusal::Full);
         }
+        let party = player.title.is_party(room);
+        if party {
+            let known = state.rooms.get(room).is_none_or(|entry| entry.known.contains(&player.account));
+            if player.account == 0 || !(known || invited) {
+                return Err(JoinRefusal::Uninvited);
+            }
+            if player.party().is_some_and(|other| other != room) {
+                return Err(JoinRefusal::Full);
+            }
+        }
         if !state.rooms.contains_key(room) {
             if invited {
                 return Err(JoinRefusal::InviteExpired);
@@ -770,15 +793,18 @@ impl Hub {
             if state.rooms.len() as u64 >= most_rooms {
                 return Err(JoinRefusal::Full);
             }
-            let password = (staging && !password.is_empty()).then(|| password.to_owned());
+            let password = (staging && !party && !password.is_empty()).then(|| password.to_owned());
             state.rooms.insert(room.into(), Room { password, ..Room::default() });
         }
         let entry = state.rooms.get_mut(room).expect("the room was just made");
         if !invited && entry.password.as_deref().is_some_and(|wanted| !same(wanted, password)) {
             return Err(JoinRefusal::WrongPassword);
         }
-        if staging && entry.members.len() >= player.title.players {
+        if staging && entry.members.len() >= player.title.places(room) {
             return Err(JoinRefusal::Full);
+        }
+        if party {
+            entry.known.insert(player.account);
         }
         entry.add(id, &player.nick);
         if !player.rooms.iter().any(|joined| joined == room) {
@@ -846,6 +872,7 @@ impl Hub {
         }
         let target = entry.members.get(entry.by_nick.get(nick)?)?.connection;
         let account = state.players.get(&target)?.account;
+        state.rooms.get_mut(room)?.known.remove(&account);
         Self::remove(&mut state, target, room, Some(&by)).then_some(account)
     }
 
@@ -854,7 +881,7 @@ impl Hub {
         let mut guard = lock(&self.state);
         let state = &mut *guard;
         let Some(player) = state.players.get(&id) else { return };
-        if room == player.title.lobby() {
+        if room == player.title.lobby() || player.title.is_party(room) {
             return;
         }
         if let Some(entry) = state.rooms.get_mut(room)
@@ -917,12 +944,16 @@ impl Hub {
         accounts.filter(|&account| account != 0).collect()
     }
 
-    /// The player's staging room when it still has a free place.
-    pub fn open_staging(&self, id: ConnectionId) -> Option<String> {
+    /// The staging room into which a player invites, when it still has a free place: the one it names, or its game's,
+    /// or its party.
+    pub fn open_staging(&self, id: ConnectionId, named: Option<&str>) -> Option<String> {
         let state = lock(&self.state);
         let player = state.players.get(&id)?;
-        let room = player.staging()?;
-        (state.rooms.get(room)?.members.len() < player.title.players).then(|| room.to_owned())
+        let room = match named {
+            Some(named) => player.rooms.iter().find(|room| *room == named && **room != player.title.lobby())?,
+            None => player.staging().or_else(|| player.party())?,
+        };
+        (state.rooms.get(room)?.members.len() < player.title.places(room)).then(|| room.to_owned())
     }
 
     /// The connections that show an account's friends list.
@@ -935,6 +966,7 @@ impl Hub {
                 connection,
                 title: player.title.name.clone(),
                 avatars: player.title.module.about().avatars,
+                parties: player.title.module.parties(),
                 nick: player.nick.clone(),
                 out: player.out.clone(),
             })
@@ -1006,7 +1038,7 @@ impl Hub {
         let state = lock(&self.state);
         state.presence(friend, title).is_some_and(|player| {
             player.rooms.iter().any(|joined| joined == room)
-                && state.rooms.get(room).is_some_and(|entry| entry.members.len() < player.title.players)
+                && state.rooms.get(room).is_some_and(|entry| entry.members.len() < player.title.places(room))
         })
     }
 

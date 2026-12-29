@@ -399,6 +399,7 @@ client's with `A` as the challenge, the server's with `B`.
 < :s 464 * :Login failed                   and the connection closes
 > NICK NAME
 < :s 001 NAME :Welcome
+< :s 005 NAME PARTY=PLACES :Supported      after it, to a signed-in player of a title with parties
 < :s 433 * :Nickname in use                and the connection closes
 < :s 465 * NEWEST OLDEST :Update required  to a guest: the newest version and the oldest allowed; the connection closes
 < :s 434 * :Signed in again on this device sent to an older connection with the same device key when a new one takes its
@@ -444,6 +445,20 @@ The password of the member who opens a staging room becomes the room's. It has a
 Lines the server does not know, and requests one may not make, have no answer. Malformed ones end the connection, and
 so do more than 20 lines a second for long, or not reading what the server sends.
 
+**Parties.** A title whose module says so (`parties`) has rooms where friends wait together before, during and after a
+game: the staging rooms whose ROOM begins with `party_`. A client stays in its party while it is in a game's room; every
+line names the room that it is about. `005` says that the server knows parties: an older one makes an ordinary room of such
+a name, so a client opens none without that line. A party is a staging room like the others, but
+
+- it has 16 places at most, a player is in one party at a time (`471` for a second one), and guests are in none;
+- the one who opens it comes in, then only who has an [invite](#friends), and who was in it before and was not removed:
+  after a lost connection a plain `JOIN` is enough. Everyone else gets `:s 475 NAME ROOM :By invitation only`. There is
+  no password;
+- it is no game: it makes nobody a host, and friends see ACTIVITY 4, not that one can be joined.
+
+What the members say to each other is the game's own matter. The server writes the sender's name in front of every line
+and tells all members of comings and goings in the same order, so everyone knows whether a word came from the host.
+
 ## Friends
 
 On the chat connection, for signed-in players of titles that use the service. Titles that share their accounts share
@@ -470,7 +485,8 @@ come and go in quick succession it waits up to half a second and sends one list 
 | 0x40000000 | your request, not answered yet |
 | 0x80000000 | a request to you |
 
-FLAGS and CRC are decimal, unsigned 32 bits. ACTIVITY: 0 the menus, 1 the lobby, 2 a staging room, 3 a mission. CRC is
+FLAGS and CRC are decimal, unsigned 32 bits. ACTIVITY: 0 the menus, 1 the lobby, 2 a staging room, 3 a mission, 4 a party and no
+other staging room. CRC is
 what the friend's game told with `PRESENCE`, for example to name the mission. A friend who plays another title is
 online and no more.
 
@@ -483,7 +499,7 @@ somebody who has not answered your request. Other titles get the line as above.
 | `FRIEND ACCEPT ID`, `FRIEND REJECT ID` | a received request |
 | `FRIEND BLOCK ID` | ends the friendship or rejects the request, and refuses this player's requests and invites from now on |
 | `FRIEND REMOVE ID` | ends the friendship or withdraws a request |
-| `INVITE ID`, `UNINVITE ID` | a friend into the staging room you are in |
+| `INVITE ID [ROOM]`, `UNINVITE ID` | a friend into a staging room you are in; without ROOM the game's, or else the party. A new invite takes the place of the one before |
 | `ANSWER ID 1`, `ANSWER ID 0` | accepts or declines a friend's invite |
 | `PRESENCE MISSION CRC VOICE VISIBLE` | what friends see of you; 0 or 1 except the CRC. VISIBLE 0: you look offline |
 
@@ -504,7 +520,10 @@ An accepted invite also gives the way into the room:
 ```
 
 ROOM is the room where HOST is, as the title's game list or its own rules name it. The token also opens a private
-room. `:s 475 NAME ROOM :Invite expired` answers one that is too old (10 minutes) or whose room is gone.
+room. `:s 475 NAME ROOM :Invite expired` answers one that is too old (10 minutes) or whose room is gone. An invite also
+ends when the one who sent it leaves that room, and when the host removes the invited player from it.
+
+In a title with parties, ROOM follows as one more word, `:s 823 NAME ID HOST ~TOKEN ROOM`: no list has a party's name.
 
 ## Host reports
 

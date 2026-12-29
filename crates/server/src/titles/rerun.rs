@@ -53,7 +53,14 @@ static ABOUT: About = About {
     coming_soon: true,
     repo: "https://github.com/FridiNaTor1/ReRun",
     download: "https://github.com/FridiNaTor1/ReRun/releases",
-    modes: &[("smacks", "Smack Attack"), ("race", "Gate Relay"), ("flags", "Flag Rally")],
+    modes: &[
+        ("smacks", "Smack Attack"),
+        ("race", "Gate Relay"),
+        ("flags", "Flag Rally"),
+        ("team-smacks", "Team Smack Attack"),
+        ("team-race", "Team Gate Relay"),
+        ("pickup", "52 Pickup"),
+    ],
     places: &[
         ("dw_DS1_Arena", "Death Valley"),
         ("dw_DS2_Arena", "Wild Wooly West"),
@@ -184,6 +191,10 @@ impl TitleModule for ReRun {
         );"
     }
 
+    fn parties(&self) -> bool {
+        true
+    }
+
     fn operations(&self, op: u8) -> Option<Access> {
         matches!(op, GET | MERGE | PROFILE).then_some(Access::Account)
     }
@@ -287,6 +298,11 @@ mod tests {
         ]));
         assert!(game.starred && game.locked && game.private && !game.joinable());
         assert_eq!((game.state(), game.computers), ("Playing", Some(4)));
+        for (word, name) in
+            [("team-smacks", "Team Smack Attack"), ("team-race", "Team Gate Relay"), ("pickup", "52 Pickup")]
+        {
+            assert_eq!(ReRun.open_game(&info(&[("gametype", word)])).mode, name);
+        }
         // Nonsense has no name.
         let game = ReRun.open_game(&info(&[
             ("mapname", "<script>"),

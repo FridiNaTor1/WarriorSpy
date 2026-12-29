@@ -221,14 +221,19 @@ impl Store {
         Ok(self.db.execute("DELETE FROM invites WHERE account=? AND other=?", [account, other])? > 0)
     }
 
-    /// Ends every invite the account sent (it left the room); the invited accounts.
-    pub fn revoke_invites(&mut self, account: i64) -> Result<Vec<i64>> {
-        let mut query = self.db.prepare_cached("SELECT other FROM invites WHERE account=?")?;
-        let others: Vec<i64> = query.query_map([account], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?;
-        if !others.is_empty() {
-            self.db.execute("DELETE FROM invites WHERE account=?", [account])?;
-        }
-        Ok(others)
+    /// Ends every invite into a room that the account sent (it left the room); the invited accounts.
+    pub fn revoke_invites(&mut self, account: i64, room: &str) -> Result<Vec<i64>> {
+        self.end_invites("DELETE FROM invites WHERE account=? AND room=? RETURNING other", account, room)
+    }
+
+    /// Ends every invite into a room that the account got; the accounts that sent them.
+    pub fn forget_invites_into(&mut self, account: i64, room: &str) -> Result<Vec<i64>> {
+        self.end_invites("DELETE FROM invites WHERE other=? AND room=? RETURNING account", account, room)
+    }
+
+    fn end_invites(&mut self, statement: &str, account: i64, room: &str) -> Result<Vec<i64>> {
+        let mut query = self.db.prepare_cached(statement)?;
+        Ok(query.query_map(params![account, room], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?)
     }
 
     /// The live invites from or to the account.
@@ -242,23 +247,23 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Answers an invite; its token, or `None` when it is gone.
-    pub fn answer_invite(&mut self, account: i64, from: i64, accept: bool) -> Result<Option<Vec<u8>>> {
-        let token = self
+    /// Answers an invite; its token and room, or `None` when it is gone.
+    pub fn answer_invite(&mut self, account: i64, from: i64, accept: bool) -> Result<Option<(Vec<u8>, String)>> {
+        let invite = self
             .db
             .query_row(
-                "SELECT token FROM invites WHERE account=? AND other=? AND expires >= ?",
+                "SELECT token, room FROM invites WHERE account=? AND other=? AND expires >= ?",
                 [from, account, clock::unix()],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
-        if token.is_some() {
+        if invite.is_some() {
             self.db.execute(
                 "UPDATE invites SET answer=? WHERE account=? AND other=?",
                 [if accept { 1 } else { 2 }, from, account],
             )?;
         }
-        Ok(token)
+        Ok(invite)
     }
 
     /// Whether the token invites the account into the room.
@@ -336,12 +341,20 @@ mod tests {
         assert!(store.invite(a, b, "old", 60).unwrap() && store.invite(a, b, "room", 60).unwrap());
         let live = store.invites_for(b).unwrap();
         assert_eq!(live, [Invite { from: a, to: b, room: "room".into(), answer: 0 }]);
-        let token = store.answer_invite(b, a, true).unwrap().unwrap();
+        let (token, room) = store.answer_invite(b, a, true).unwrap().unwrap();
+        assert_eq!(room, "room");
         assert_eq!(store.invites_for(a).unwrap()[0].answer, 1);
         assert!(store.invite_admits(&token, b, "room").unwrap());
         assert!(!store.invite_admits(&token, c, "room").unwrap() && !store.invite_admits(&token, b, "old").unwrap());
-        assert_eq!(store.revoke_invites(a).unwrap(), [b]);
+        assert!(
+            store.revoke_invites(a, "old").unwrap().is_empty()
+                && store.forget_invites_into(b, "old").unwrap().is_empty()
+        );
+        assert_eq!(store.revoke_invites(a, "room").unwrap(), [b]);
         assert_eq!(store.answer_invite(b, a, true).unwrap(), None);
+        store.invite(a, b, "room", 60).unwrap();
+        assert_eq!(store.forget_invites_into(b, "room").unwrap(), [a]);
+        assert!(store.invites_for(b).unwrap().is_empty());
         store.invite(a, b, "room", 60).unwrap();
         store.db.execute("UPDATE invites SET expires = 1", []).unwrap();
         assert!(store.answer_invite(b, a, true).unwrap().is_none() && store.invites_for(b).unwrap().is_empty());

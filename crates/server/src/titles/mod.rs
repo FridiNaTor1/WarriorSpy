@@ -25,6 +25,9 @@ use std::sync::Arc;
 use warriorspy_proto::channel::{Status, op};
 use warriorspy_proto::qr2::Info;
 
+/// The most players in a party.
+const PARTY_PLACES: usize = 16;
+
 type Make = fn() -> Arc<dyn TitleModule>;
 
 /// Every module, with the name `module =` takes. The title names a module knows by itself follow.
@@ -156,6 +159,11 @@ pub trait TitleModule: Send + Sync {
     /// Whether the title uses this staging room name: what follows `#GSP!<title>`.
     fn room(&self, rest: &str) -> bool {
         rest.strip_prefix('!').is_some_and(|name| (1..=32).contains(&name.len()) && name.bytes().all(is_word))
+    }
+
+    /// Whether the title's friends can wait in a room of their own before and between games ([`Title::is_party`]).
+    fn parties(&self) -> bool {
+        false
     }
 
     /// The module's own operations on the account channel, or `None` for a number it does not define.
@@ -300,6 +308,22 @@ impl Title {
     /// The title's lobby on the chat service.
     pub fn lobby(&self) -> String {
         format!("#GSP!{}", self.name)
+    }
+
+    /// Whether a staging room is a party, a room of friends: by invitation, and no game.
+    pub fn is_party(&self, room: &str) -> bool {
+        let rest = || room.strip_prefix("#GSP!")?.strip_prefix(self.name.as_str())?.strip_prefix("!party_");
+        self.module.parties() && rest().is_some()
+    }
+
+    /// How many players a party holds, or `None` for a title without parties.
+    pub fn party_places(&self) -> Option<usize> {
+        self.module.parties().then(|| PARTY_PLACES.min(self.players))
+    }
+
+    /// How many players a staging room holds.
+    pub fn places(&self, room: &str) -> usize {
+        if self.is_party(room) { PARTY_PLACES.min(self.players) } else { self.players }
     }
 }
 

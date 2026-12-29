@@ -77,6 +77,7 @@ A game that needs more than settings gets a file in `crates/server/src/titles` w
 | `open_game(info)`, `star()` | what a host's report says, for the open games on the website |
 | `lists(info)` | whether a host's report belongs on the list |
 | `room(rest)` | which staging room names the game uses |
+| `parties()` | whether its friends can wait in a room of their own ([PROTOCOL.md](PROTOCOL.md#rooms)) |
 | `operations(op)`, `operation(call)` | requests of its own on the account channel, numbers 128 to 255, with or without a signed-in account |
 | `tables()` | tables of its own, named `title_<module>_...` |
 
@@ -260,6 +261,8 @@ Everything a game can see is the same. These things are different on purpose:
 | The website | one game, the account | every game that shares the accounts, open games, players' pages, friends |
 | Leaderboards | none | operations 11 and 12, for titles that describe some |
 | Staging rooms of one connection | any number | four |
+| Leaving a staging room | ends all invites that the player sent | ends those into that room |
+| A player whom the host removed | comes back with its old invite | needs a new invite |
 | A friends list that did not change, or changes without a pause | is sent again each time | is sent once; what friends do is told ten times at once at most, then twice a second |
 | Cross-save transfers | end after 15 minutes | end also when they are slower than 4 KB/s, and one address gets half of the places |
 | Refused clients in the log | a line each | a line each minute for an address, with their number |

@@ -5,7 +5,7 @@
 //! ```text
 //! FRIENDS                                     the list: 820 per entry, then 821
 //! FRIEND ADD <nick> | ACCEPT|REJECT|BLOCK|REMOVE <id>
-//! INVITE <id> | UNINVITE <id>                 into the caller's staging room
+//! INVITE <id> [<room>] | UNINVITE <id>        into the caller's staging room
 //! ANSWER <id> 0|1                             a received invite; 1 also answers 823
 //! PRESENCE <mission 0|1> <crc> <voice 0|1> <visible 0|1>
 //! ```
@@ -13,7 +13,8 @@
 //! Replies are `:s 822 <nick> <op> <status> <id>`, entries `:s 820 <nick> <id> <name> <flags> <activity> <crc>`. In a
 //! title with avatars (`core/store/avatars.rs`) the friend's follows as one more word. The whole list is sent again
 //! whenever an entry changes. An accepted invite gives `:s 823 <nick> <id> <host> ~<token>`:
-//! `JOIN <room> ~<token>` admits the invited player, also into a private room.
+//! `JOIN <room> ~<token>` admits the invited player, also into a private room. In a title with parties the room's name
+//! follows as one more word: no list has it.
 
 use crate::Result;
 use crate::core::random;
@@ -182,10 +183,20 @@ pub fn room_changed(store: &mut Store, hub: &Hub, room: &str, account: i64) -> R
     moved(store, hub, &accounts)
 }
 
-/// Someone left a staging room: the invites into it end.
+/// The host removed a player from a staging room: its invites into that room end, or they would let it in again.
+pub fn removed(store: &mut Store, hub: &Hub, room: &str, account: i64) -> Result<()> {
+    let mut accounts = store.forget_invites_into(account, room)?;
+    if accounts.is_empty() {
+        return Ok(());
+    }
+    accounts.push(account);
+    changed(store, hub, &accounts)
+}
+
+/// Someone left a staging room: the player's invites into it end.
 pub fn left_room(store: &mut Store, hub: &Hub, room: &str, account: i64) -> Result<()> {
     if account != 0 {
-        let invited = store.revoke_invites(account)?;
+        let invited = store.revoke_invites(account, room)?;
         if !invited.is_empty() {
             changed(store, hub, &invited)?;
         }
@@ -250,7 +261,7 @@ pub fn command(
         "REJECT" => valid(store.reject_friend(me, id, false)?),
         "BLOCK" => valid(store.reject_friend(me, id, true)?),
         "REMOVE" => valid(store.remove_friend(me, id)?),
-        "INVITE" => match hub.open_staging(caller.connection) {
+        "INVITE" => match hub.open_staging(caller.connection, parts.get(1).copied()) {
             None => FriendStatus::Invalid,
             Some(room) if store.invite(me, id, &room, invite_seconds)? => FriendStatus::Ok,
             Some(_) => FriendStatus::Denied,
@@ -259,15 +270,16 @@ pub fn command(
         "ANSWER" => match &parts[..] {
             [_, answer @ ("0" | "1")] => {
                 let accept = *answer == "1";
-                let token = store.answer_invite(me, id, accept)?;
-                if let (true, Some(token)) = (accept, &token) {
+                let invite = store.answer_invite(me, id, accept)?;
+                if let (true, Some((token, room))) = (accept, &invite) {
                     for viewer in hub.viewers(me).iter().filter(|viewer| viewer.title == caller.title.name) {
                         let token = random::hex(token);
                         let host = hub.name_in(&viewer.title, id).unwrap_or_else(|| other.nick.clone());
-                        viewer.out.send(&format!(":s 823 {} {id} {host} ~{token}", viewer.nick));
+                        let room = if viewer.parties { format!(" {room}") } else { String::new() };
+                        viewer.out.send(&format!(":s 823 {} {id} {host} ~{token}{room}", viewer.nick));
                     }
                 }
-                valid(token.is_some())
+                valid(invite.is_some())
             }
             _ => FriendStatus::Invalid,
         },

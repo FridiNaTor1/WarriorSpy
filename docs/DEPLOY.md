@@ -370,7 +370,7 @@ Many refusals from one address are abuse, or many players behind one address: se
 | `handshakes_per_ip` | 20 | Encrypted account channel handshakes per address (burst 5x) |
 | `web_requests` | 10 | Website requests per address (burst 6x); pictures and other files count a tenth |
 | `web_connections` | 256 | Simultaneous website connections (behind the proxy they all come from one address); one visitor gets a quarter |
-| `rooms` | 2048 | Staging rooms |
+| `rooms` | 2048 | Staging rooms, parties too |
 | `hosts` | 4096 | Game listings |
 | `hosts_per_ip` | 32 | Game listings from one address |
 | `udp_packets_per_ip` | 200 | QR2 / NAT packets from one address |

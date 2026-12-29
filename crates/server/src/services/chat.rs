@@ -216,6 +216,9 @@ impl Session {
             "KICK" => {
                 let (room, member) = arguments.split_once(' ').unwrap_or((arguments, ""));
                 if let Some(account) = hub.kick(self.id, room, member) {
+                    let (hub, name) = (Arc::clone(&self.shared.hub), room.to_owned());
+                    let ended = move |store: &mut Store| friends::removed(store, &hub, &name, account);
+                    self.shared.db.call(ended).await?;
                     left(&self.shared, room, account).await;
                 }
             }
@@ -330,6 +333,11 @@ impl Session {
         }
         self.nick = Some(nick.into());
         self.out.send(&format!(":s 001 {nick} :Welcome"));
+        if self.account != 0
+            && let Some(places) = self.title.party_places()
+        {
+            self.out.send(&format!(":s 005 {nick} PARTY={places} :Supported"));
+        }
         if self.account != 0 {
             let (hub, account) = (Arc::clone(&self.shared.hub), self.account);
             self.shared.db.call(move |store| friends::moved(store, &hub, &[account])).await?;
@@ -377,6 +385,7 @@ impl Session {
         let joined = self.shared.hub.join(self.id, room, password, token.is_some(), self.shared.limits.rooms);
         match joined {
             Err(JoinRefusal::InviteExpired) => self.out.send(&format!(":s 475 {nick} {room} :Invite expired")),
+            Err(JoinRefusal::Uninvited) => self.out.send(&format!(":s 475 {nick} {room} :By invitation only")),
             Err(JoinRefusal::Full) => self.out.send(&format!(":s 471 {nick} {room} :Room full")),
             Err(JoinRefusal::WrongPassword) => {
                 self.out.send(&format!(":s 475 {nick} {room} :Incorrect room password"));
