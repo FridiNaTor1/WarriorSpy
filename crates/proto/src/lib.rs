@@ -4,12 +4,14 @@
 //!
 //! - [`seal`]: X25519, ChaCha20-Poly1305 and HKDF as the encrypted account channel uses them
 //! - [`channel`]: the account channel's handshake, records, operations and field lists
+//! - [`content`]: the content server's tickets, packs and messages
 //! - [`gamespy`]: the stream ciphers and challenge transforms of the original Peer, QR2 and master list protocols
 //! - [`qr2`]: host reports on UDP 27900 and the list answers on TCP 28910
 //! - [`natneg`]: NAT negotiation and the relay on UDP 27901
 //! - [`way`]: how good a connection will be, from the round trips to the server
 
 pub mod channel;
+pub mod content;
 pub mod gamespy;
 pub mod natneg;
 pub mod qr2;

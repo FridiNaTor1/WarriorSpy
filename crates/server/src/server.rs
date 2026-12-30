@@ -14,7 +14,7 @@ use crate::services::directory::{self, Directory};
 use crate::services::hub::Hub;
 use crate::services::negotiation::Negotiator;
 use crate::services::udp::{self, Gate};
-use crate::services::{account_channel, chat, friends};
+use crate::services::{account_channel, chat, content, friends};
 use crate::titles::{Title, Titles};
 use crate::web::{Settings, Site};
 use crate::{Error, Result, lock};
@@ -122,6 +122,8 @@ pub struct Shared {
     pub connections: Connections,
     pub restart: Arc<Restart>,
     pub places: Places,
+    /// The content server that tickets are given for.
+    pub content: Option<content::Settings>,
     /// Friend commands. Kept over reconnects; players behind one address have limits of their own.
     pub friend_ops: Mutex<Buckets<i64>>,
     /// Requests of [`crate::services::activity`].
@@ -451,8 +453,9 @@ pub fn read(ini: &Ini) -> Result<()> {
     Limits::read(ini)?;
     Ports::read(ini)?;
     Places::read(ini)?;
+    content::Settings::read(ini)?;
     Settings::read(ini, basics.internet)?;
-    crate::update::run::check(ini)
+    crate::update::run::check(&crate::update::run::SERVER, ini)
 }
 
 fn no_database() -> Error {
@@ -511,6 +514,7 @@ async fn start(
     let limits = Arc::new(Limits::read(ini)?);
     let ports = Ports::read(ini)?;
     let places = Places::read(ini)?;
+    let content = content::Settings::read(ini)?;
     let web = Settings::read(ini, basics.internet)?;
     let update = ini.section_or_empty("update");
     let database = server.get("database").ok_or_else(no_database)?;
@@ -581,11 +585,16 @@ async fn start(
         connections: Connections::default(),
         restart,
         places,
+        content,
         started: clock::unix(),
         release: Release::read(),
     });
     let public = warriorspy_proto::seal::public_key(&shared.secret);
     log::info!("account key {}", random::hex(&public));
+    if let Some(content) = &shared.content {
+        let key = warriorspy_proto::content::TicketKey::new(&shared.secret).public();
+        log::info!("content server {}:{}, tickets signed with {}", content.host, content.port, random::hex(&key));
+    }
 
     let (hosts, relays) = (Arc::clone(&shared.directory), Arc::clone(&shared.negotiator));
     let (stop_hosts, stop_relays) = (Arc::clone(stop), Arc::clone(stop));

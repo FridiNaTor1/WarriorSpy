@@ -6,6 +6,7 @@ pub mod activity;
 pub mod boards;
 pub mod chat;
 mod cloud;
+pub mod content;
 pub mod directory;
 pub mod friends;
 pub mod hub;

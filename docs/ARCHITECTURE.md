@@ -20,6 +20,8 @@ no game; a title chooses services, and only a game with rules of its own needs c
 |---|---|
 | `crates/proto` | the wire formats as pure functions: no sockets, no clock, no state. Clients in Rust can use it |
 | `crates/client` | a small blocking client: the health check, the tests and the load test use it |
+| `crates/content` | the content server, a program of its own ([CONTENT.md](CONTENT.md)). It shares configuration, log and self-update with the server |
+| `clients/cpp` | the content server's client for games in C++ |
 | `crates/server/src/core` | what every service uses: storage, sign-in, limits, versions, configuration, log, numbers |
 | `crates/server/src/services` | one file per service |
 | `crates/server/src/titles` | what a title is, the module trait, the modules |
@@ -55,6 +57,9 @@ underscores).
 | `outdated_news` | an English sentence | the news for builds that send no version while a `minimum` is set |
 | `cloud_bytes` | `[limits] cloud_bytes` | the largest cross-save of this title |
 | `relay_sessions_per_ip` | shared `[limits]` allowance | an independent per-address limit for this title, counting both endpoints once. The global relay count and traffic limits still apply |
+| `relay_rate`, `relay_packets` | shared `[limits]` | bytes and datagrams a second per player over the relay, for games that send more than others |
+| `content` | 0 | who may offer packs on the [content server](CONTENT.md): `host` (of the staging room), `members` (everybody in it), 0: the title does not use it |
+| `content_bytes` | `[content] pack_bytes` | the largest pack of this title |
 | `boards` and `board_...` | none | [leaderboards](#leaderboards) |
 | `about`, `platforms` | the module's | the website's text about the game, and its platforms (separated by commas) |
 | `project`, `repo`, `download` | the module's | the open-source project that people play the game with, and its links. `label` is the game's name, which lists, cards and friends show; the game's page names the project and says that it is not the owners' |

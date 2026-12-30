@@ -7,6 +7,7 @@
 use crate::core::clock;
 use crate::core::limits::{Bucket, Limits};
 use crate::core::metrics::Metrics;
+use crate::core::random;
 use crate::core::store::DeviceId;
 use crate::core::versions::Version;
 use crate::lock;
@@ -292,14 +293,28 @@ struct Member {
 }
 
 /// Members in the order of joining; the first one is the host.
-#[derive(Default)]
 struct Room {
+    /// Tells this room from another one that had, or gets, the same name.
+    number: [u8; 16],
     members: BTreeMap<u64, Member>,
     by_nick: HashMap<String, u64>,
     next: u64,
     password: Option<String>,
     /// In a party: the accounts that may come back, because they were in it and nobody removed them.
     known: HashSet<i64>,
+}
+
+impl Default for Room {
+    fn default() -> Self {
+        Self {
+            number: random::bytes(),
+            members: BTreeMap::new(),
+            by_nick: HashMap::new(),
+            next: 0,
+            password: None,
+            known: HashSet::new(),
+        }
+    }
 }
 
 impl Room {
@@ -384,6 +399,14 @@ impl State {
         let shown = self.present.get(&account)?.iter().find(|shown| shown.title == title)?;
         self.players.get(&shown.connection)
     }
+}
+
+/// An account's place in a room.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Place {
+    /// The room's number, another one for each room that was ever opened.
+    pub number: [u8; 16],
+    pub host: bool,
 }
 
 /// Why a player did not get into a room.
@@ -934,6 +957,21 @@ impl Hub {
         if let Some(report) = state.report(account, &title.name) {
             report.hidden = false;
         }
+    }
+
+    /// Where the account is in one of a title's staging rooms, or `None` when it is not in it.
+    pub fn place_in(&self, account: i64, title: &str, room: &str) -> Option<Place> {
+        let state = lock(&self.state);
+        let entry = state.rooms.get(room)?;
+        let here = |member: &&Member| {
+            let player = state.players.get(&member.connection);
+            player.is_some_and(|player| {
+                player.account == account && player.title.name == title && player.title.lobby() != room
+            })
+        };
+        let mine = entry.members.values().find(here).filter(|_| account != 0)?;
+        let host = entry.host().is_some_and(|host| host.connection == mine.connection);
+        Some(Place { number: entry.number, host })
     }
 
     /// The accounts in a room.

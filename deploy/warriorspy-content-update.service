@@ -1,0 +1,23 @@
+# The self-update from the project's signed releases (warriorspy-content-update.timer). Runs as root: it installs a release
+# under /opt/warriorspy-content/releases with that release's install-content.sh, which restarts the service and goes back when the
+# health check fails. [update] in /etc/warriorspy-content/content.ini configures it (CONTENT.md).
+[Unit]
+Description=WarriorSpy content self-update check
+After=network-online.target warriorspy-content.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+StateDirectory=warriorspy-content-update
+StateDirectoryMode=0700
+ExecStart=/opt/warriorspy-content/current/bin/warriorspy-content update /etc/warriorspy-content/content.ini
+TimeoutStartSec=1h
+Nice=10
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=true
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX

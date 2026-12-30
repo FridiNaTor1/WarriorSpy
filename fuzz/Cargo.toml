@@ -9,7 +9,10 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
+tempfile = "3"
+tokio = { version = "1.55", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 warriorspy = { path = "../crates/server" }
+warriorspy-content = { path = "../crates/content" }
 warriorspy-proto = { path = "../crates/proto" }
 
 [[bin]]
@@ -36,6 +39,13 @@ bench = false
 [[bin]]
 name = "boards"
 path = "fuzz_targets/boards.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "content"
+path = "fuzz_targets/content.rs"
 test = false
 doc = false
 bench = false

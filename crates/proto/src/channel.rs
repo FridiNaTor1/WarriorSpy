@@ -59,6 +59,8 @@ pub mod op {
     pub const PRIVACY: u8 = 17;
     /// The picture a player chose in this game, a number, and those of the friends.
     pub const AVATAR: u8 = 18;
+    /// A ticket for the content server, for a room the player is in.
+    pub const CONTENT: u8 = 19;
     /// The first operation a title's module may define.
     pub const MODULE: u8 = 128;
 }

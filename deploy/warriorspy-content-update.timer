@@ -1,0 +1,10 @@
+[Unit]
+Description=WarriorSpy content self-update check every hour
+
+[Timer]
+OnBootSec=10min
+OnUnitActiveSec=1h
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target

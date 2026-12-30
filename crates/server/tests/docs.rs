@@ -103,6 +103,8 @@ fn numbers_in_protocol() {
         (op::PLAYER, "player"),
         (op::FRIENDS, "friends"),
         (op::PRIVACY, "privacy"),
+        (op::AVATAR, "avatar"),
+        (op::CONTENT, "ticket"),
     ];
     for (number, name) in operations {
         assert!(PROTOCOL.contains(&format!("\n| {number} {name} |")), "{name}");

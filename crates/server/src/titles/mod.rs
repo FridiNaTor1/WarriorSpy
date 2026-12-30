@@ -16,6 +16,7 @@ use crate::core::ini::{Ini, Section};
 use crate::core::random;
 use crate::core::store::{Account, Store};
 use crate::core::versions::{Gate, Judged, NewestOnly, Version};
+use crate::services::content::Offers;
 use crate::{Error, Result};
 use about::{About, OpenGame};
 use sha2::{Digest, Sha256};
@@ -271,6 +272,13 @@ pub struct Title {
     /// Cross-save cap of this title instead of `[limits] cloud_bytes`.
     pub cloud_bytes: Option<u64>,
     pub relay_sessions_per_ip: Option<u64>,
+    /// Bytes and datagrams a second per player over the relay, instead of those in `[limits]`.
+    pub relay_rate: Option<u64>,
+    pub relay_packets: Option<u64>,
+    /// Who may offer packs on the content server; `None`: the title does not use it.
+    pub content: Option<Offers>,
+    /// The largest pack of this title instead of `[content] pack_bytes`.
+    pub content_bytes: Option<u64>,
     /// Optional region of the directory and relay, never a player's location.
     pub region: String,
     /// The leaderboards, when the title describes some.
@@ -426,13 +434,13 @@ impl Titles {
         let newest_only = own.boolean("newest_only", defaults.newest_only)?;
         let newest_only = newest_only.then_some(NewestOnly { grace: (60.0 * minutes.max(0.0)) as i64 });
         let players = own.number("players", defaults.players as i64)?;
-        let relay_sessions_per_ip = own
-            .get("relay_sessions_per_ip")
-            .map(|_| {
-                let value = own.number("relay_sessions_per_ip", 0)?;
-                u64::try_from(value).map_err(|_| wrong("relay_sessions_per_ip must be nonnegative".into()))
-            })
-            .transpose()?;
+        let whole = |key: &str| {
+            let value = own.get(key).map(|_| own.number(key, 0)).transpose()?;
+            value.map(|value| u64::try_from(value).map_err(|_| wrong(format!("{key} must be nonnegative")))).transpose()
+        };
+        let relay_sessions_per_ip = whole("relay_sessions_per_ip")?;
+        let content = own.text("content", "");
+        let content = Offers::parse(content).ok_or_else(|| wrong(format!("content={content}: host, members or 0")))?;
         let region = own.text("region", "");
         if region.len() > 32 || !region.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b' ' | b'-')) {
             return Err(wrong("region requires up to 32 ASCII letters, digits, spaces or hyphens".into()));
@@ -459,6 +467,10 @@ impl Titles {
             guests: own.get("guests").map(Into::into).or(defaults.guests).filter(|prefix| !prefix.is_empty()),
             gate: Gate::new(minimum, latest, &latest_file, newest_only),
             relay_sessions_per_ip,
+            relay_rate: whole("relay_rate")?,
+            relay_packets: whole("relay_packets")?,
+            content,
+            content_bytes: whole("content_bytes")?,
             region: region.into(),
             small_letters,
             releases: own.get("releases").map(Into::into).or(defaults.releases).filter(|url| !url.is_empty()),
@@ -511,12 +523,13 @@ mod tests {
     #[test]
     fn a_title_can_require_the_newest_release_and_have_its_own_relay_budget() {
         let titles = read(
-            "[title:rerun]\nkey=test\nplayers=64\nrelay_sessions_per_ip=64\nupdate_minutes=0\nlatest=1.5\n\
+            "[title:rerun]\nkey=test\nplayers=64\nrelay_sessions_per_ip=64\nrelay_rate=9\nupdate_minutes=0\nlatest=1.5\n\
                            [title:other]\nkey=test\nlatest=1.5\n",
         )
         .unwrap();
         let title = titles.get(b"rerun").unwrap();
         assert_eq!((title.players, title.relay_sessions_per_ip), (64, Some(64)));
+        assert_eq!((title.relay_rate, title.relay_packets), (Some(9), None));
         assert_eq!(title.gate.needed(0), Version([1, 5, 0, 0]));
         assert_eq!(title.gate.judge(Some("1.4.9"), 0).verdict, Verdict::Refused);
         assert_eq!(title.gate.judge(Some("1.5"), 0).verdict, Verdict::Current);
@@ -608,6 +621,8 @@ mod tests {
             "[title:a]\nkey=x\nservices=chatter\n",
             "[title:a]\nkey=x\nservices=boards\n",
             "[title:a]\nkey=x\nmodule=nothing\n",
+            "[title:a]\nkey=x\ncontent=all\n",
+            "[title:a]\nkey=x\ncontent_bytes=-1\n",
             "[title:a]\nkey=x\naccounts=b\n",
             "[title:a]\nkey=x\nminimum=new\n",
             "[title:a]\nkey=x\nplayers=0\n",

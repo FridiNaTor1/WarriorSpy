@@ -122,9 +122,12 @@ pub struct Negotiator {
 /// So little that one address may send everything the sessions it can have may send: whoever hosts 63 players over the
 /// relay sends more frames than any other player packets. Each session has a budget of its own.
 fn frame_cost(titles: &Titles, limits: &Limits) -> f64 {
-    let own = titles.iter().filter_map(|title| title.relay_sessions_per_ip);
-    let sessions = own.chain([limits.relay_sessions_per_ip]).max().unwrap_or_default();
-    let frames = sessions.saturating_mul(limits.relay_packets).max(1);
+    let usual = (limits.relay_sessions_per_ip, limits.relay_packets);
+    let own = titles
+        .iter()
+        .map(|title| (title.relay_sessions_per_ip.unwrap_or(usual.0), title.relay_packets.unwrap_or(usual.1)));
+    let frames = own.chain([usual]).map(|(sessions, packets)| sessions.saturating_mul(packets)).max();
+    let frames = frames.unwrap_or_default().max(1);
     (limits.udp_packets_per_ip as f64 / frames as f64).min(MOST_FRAME_COST)
 }
 
@@ -311,15 +314,16 @@ impl Negotiator {
                 break token;
             }
         };
-        let limits = &self.limits;
+        let rate = game.relay_rate.unwrap_or(self.limits.relay_rate);
+        let packets = game.relay_packets.unwrap_or(self.limits.relay_packets);
         let relay = Relay {
             pool,
             keys: [random::bytes(), random::bytes()],
             publics: [guest_key, host_key],
             addresses: [guest, host],
             windows: Default::default(),
-            rate: [(); 2].map(|()| Bucket::new(limits.relay_rate, limits.relay_rate * 2)),
-            packets: [(); 2].map(|()| Bucket::new(limits.relay_packets, limits.relay_packets * 2)),
+            rate: [(); 2].map(|()| Bucket::new(rate, rate.saturating_mul(2))),
+            packets: [(); 2].map(|()| Bucket::new(packets, packets.saturating_mul(2))),
             bytes: [0; 2],
             frames: [0; 2],
             created: now,
@@ -405,10 +409,12 @@ mod tests {
     fn an_address_may_send_what_its_sessions_may() {
         let limits = Limits::default();
         let cost = |text: &str, limits: &Limits| frame_cost(&Titles::read(&Ini::parse(text).unwrap()).unwrap(), limits);
-        for (text, sessions) in
-            [("[games]\na=1\n", limits.relay_sessions_per_ip), ("[title:a]\nkey=1\nrelay_sessions_per_ip=64\n", 64)]
-        {
-            let second = cost(text, &limits) * (sessions * limits.relay_packets) as f64;
+        for (text, frames) in [
+            ("[games]\na=1\n", limits.relay_sessions_per_ip * limits.relay_packets),
+            ("[title:a]\nkey=1\nrelay_sessions_per_ip=64\n", 64 * limits.relay_packets),
+            ("[title:a]\nkey=1\nrelay_packets=1500\n", limits.relay_sessions_per_ip * 1500),
+        ] {
+            let second = cost(text, &limits) * frames as f64;
             assert!(second <= limits.udp_packets_per_ip as f64 + 1e-6, "{text}: {second}");
         }
         // Few sessions or none do not make a frame dear, nor free.

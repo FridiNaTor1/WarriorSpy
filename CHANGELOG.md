@@ -3,6 +3,17 @@
 Installed servers update themselves (`docs/DEPLOY.md`, Updates). Every release so far can go back to the one before it
 with the same accounts and the same configuration.
 
+## 1.3.0
+
+Nothing changes for a server that does not use it: every game that plays with 1.2.1 plays with this one, both ways.
+
+- **A content server**, `warriorspy-content`: a program of its own, on this machine or another, that passes maps, mods and
+  models between the players of a room. `docs/CONTENT.md` says what it does and how to install it. The archive has it
+  too; `install.sh` does not touch it, `install-content.sh` does.
+- **Tickets for it** (operation 19, `[content]`, and `content=` of a title).
+- **`relay_rate` and `relay_packets` of a title**, for games that send more than others.
+- A host that reports `hidden=1` stays on the game's own list, and the website counts its game as private.
+
 ## 1.2.1
 
 For evenings with many players. The protocol is the same, and every game that plays with 1.2.0 plays with this one.

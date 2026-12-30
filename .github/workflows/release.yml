@@ -1,6 +1,6 @@
 name: Release
 
-# A tag vX.Y.Z that is the version in Cargo.toml: tests, builds the two programs, signs the archive and publishes it. A pull
+# A tag vX.Y.Z that is the version in Cargo.toml: tests, builds the programs, signs the archive and publishes it. A pull
 # request does the same but for the signature and the publishing.
 # Running servers install it within the hour (docs/DEPLOY.md, Updates).
 # Repository secret: WARRIORSPY_SIGNING_KEY, 64 hexadecimal digits (`warriorspy release keygen`). Its public half must
@@ -45,15 +45,20 @@ jobs:
       - name: Static programs
         run: |
           for arch in x86_64 aarch64; do
-            cargo zigbuild --locked --release -p warriorspy --target "$arch-unknown-linux-musl"
-            install -D "target/$arch-unknown-linux-musl/release/warriorspy" "programs/warriorspy-$arch"
+            cargo zigbuild --locked --release -p warriorspy -p warriorspy-content --target "$arch-unknown-linux-musl"
+            for name in warriorspy warriorspy-content; do
+              install -D "target/$arch-unknown-linux-musl/release/$name" "programs/$name-$arch"
+            done
           done
           file programs/*
           programs/warriorspy-x86_64 version
+          programs/warriorspy-content-x86_64 version
       - name: The archive can be made
         run: |
           programs/warriorspy-x86_64 release build "${{ steps.version.outputs.version }}" "$RUNNER_TEMP/dist" --commit "$GITHUB_SHA" \
-            --bin x86_64=programs/warriorspy-x86_64 --bin aarch64=programs/warriorspy-aarch64
+            --bin x86_64=programs/warriorspy-x86_64 --bin aarch64=programs/warriorspy-aarch64 \
+            --bin content-x86_64=programs/warriorspy-content-x86_64 \
+            --bin content-aarch64=programs/warriorspy-content-aarch64
           ls -l "$RUNNER_TEMP/dist"
       - uses: actions/upload-artifact@v4
         with:
@@ -72,12 +77,16 @@ jobs:
           name: programs
       - name: Starts and answers
         run: |
-          chmod +x warriorspy-aarch64
+          chmod +x warriorspy-aarch64 warriorspy-content-aarch64
           ./warriorspy-aarch64 configure server.ini
           ./warriorspy-aarch64 run server.ini &
           sleep 3
           ./warriorspy-aarch64 healthcheck --config server.ini
-          kill %1
+          ./warriorspy-content-aarch64 configure content.ini --tickets "$(./warriorspy-aarch64 public-key server.ini --tickets)"
+          ./warriorspy-content-aarch64 run content.ini &
+          sleep 1
+          ./warriorspy-content-aarch64 healthcheck --config content.ini
+          kill %1 %2
 
   publish:
     if: github.ref_type == 'tag'
@@ -103,7 +112,9 @@ jobs:
           # A line "Urgent" in the message of the tagged commit: servers do not wait for games over the relay.
           urgent=$(git log -1 --format=%B | grep -qix 'urgent' && echo --urgent || true)
           programs/warriorspy-x86_64 release build "$VERSION" dist --commit "$GITHUB_SHA" $urgent \
-            --bin x86_64=programs/warriorspy-x86_64 --bin aarch64=programs/warriorspy-aarch64
+            --bin x86_64=programs/warriorspy-x86_64 --bin aarch64=programs/warriorspy-aarch64 \
+            --bin content-x86_64=programs/warriorspy-content-x86_64 \
+            --bin content-aarch64=programs/warriorspy-content-aarch64
           programs/warriorspy-x86_64 release sign "dist/warriorspy-server-$VERSION.tar.gz"
           # With the keys that installed servers know.
           programs/warriorspy-x86_64 release verify "dist/warriorspy-server-$VERSION.tar.gz"

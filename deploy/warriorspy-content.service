@@ -1,0 +1,56 @@
+# WarriorSpy content: passes maps, mods and models between the players of a room (docs/CONTENT.md).
+# Installed by install-content.sh: the program in /opt/warriorspy-content/current (a release folder), the configuration
+# in /etc/warriorspy-content/content.ini (root only, passed as a credential), the key and the pieces in
+# /var/lib/warriorspy-content, the rotated log in /var/log/warriorspy-content.
+[Unit]
+Description=WarriorSpy content server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=notify
+WatchdogSec=60
+DynamicUser=yes
+StateDirectory=warriorspy-content
+LogsDirectory=warriorspy-content
+WorkingDirectory=/var/lib/warriorspy-content
+LoadCredential=content.ini:/etc/warriorspy-content/content.ini
+ExecStart=/opt/warriorspy-content/current/bin/warriorspy-content run ${CREDENTIALS_DIRECTORY}/content.ini
+Restart=always
+RestartSec=5
+TimeoutStopSec=20
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RemoveIPC=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+SystemCallErrorNumber=EPERM
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LimitNOFILE=16384
+MemoryMax=1G
+TasksMax=640
+# Games on the same machine come first.
+CPUWeight=50
+IOWeight=50
+
+[Install]
+WantedBy=multi-user.target

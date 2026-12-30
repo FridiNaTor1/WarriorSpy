@@ -25,8 +25,36 @@ use std::time::Duration;
 
 const FEED: &str = "https://api.github.com/repos/FridiNaTor1/WarriorSpy/releases?per_page=30";
 
+/// A program of this repository that updates itself. All come in one archive, each has an installer, a folder and a
+/// service of its own.
+#[derive(Clone, Copy, Debug)]
+pub struct Product {
+    /// The script in the archive that installs it.
+    pub installer: &'static str,
+    pub service: &'static str,
+    /// The folder of its releases.
+    pub prefix: &'static str,
+    /// Its state folder, where the status and restart files are unless the configuration says otherwise, and the
+    /// updater's own.
+    pub data: &'static str,
+    pub state: &'static str,
+    /// The titles' releases are looked at as well.
+    pub titles: bool,
+}
+
+/// The server.
+pub const SERVER: Product = Product {
+    installer: "install.sh",
+    service: "warriorspy.service",
+    prefix: "/opt/warriorspy",
+    data: "/var/lib/warriorspy",
+    state: "/var/lib/warriorspy-update",
+    titles: true,
+};
+
 /// `[update]`. Every key has a default.
 struct Settings {
+    product: &'static Product,
     self_update: bool,
     check: bool,
     /// The server's release list.
@@ -50,14 +78,19 @@ struct Settings {
 }
 
 impl Settings {
-    fn read(update: &Section) -> Result<Self> {
+    fn read(product: &'static Product, update: &Section) -> Result<Self> {
         let on = |key: &str| update.boolean(key, true);
         let keys = update.text("release_keys", "").split([',', ' ', '\n']).filter(|key| !key.is_empty());
         let mut keys: Vec<String> = keys.map(Into::into).collect();
         if keys.is_empty() {
             keys = RELEASE_KEYS.iter().map(|&key| key.into()).collect();
         }
+        let file = |key: &str, name: &str| match update.get(key) {
+            Some(path) => path.to_owned(),
+            None => format!("{}/{name}", product.data),
+        };
         Ok(Self {
+            product,
             self_update: on("self_update")?,
             check: on("check")?,
             feed: update.text("feed", FEED).into(),
@@ -68,17 +101,17 @@ impl Settings {
             relay_wait: 3600.0 * update.decimal("relay_wait_hours", 6.0)?,
             relay_open: 3600.0 * update.decimal("relay_new_hours", 2.0)?,
             status_age: update.decimal("status_age", 120.0)?,
-            status_file: update.text("status_file", "/var/lib/warriorspy/status.json").into(),
-            restart_file: update.text("restart_file", "/var/lib/warriorspy/restart.json").into(),
-            state: update.text("state_dir", "/var/lib/warriorspy-update").into(),
-            prefix: update.text("prefix", "/opt/warriorspy").into(),
+            status_file: file("status_file", "status.json"),
+            restart_file: file("restart_file", "restart.json"),
+            state: update.text("state_dir", product.state).into(),
+            prefix: update.text("prefix", product.prefix).into(),
         })
     }
 }
 
 /// Whether `[update]` can be used.
-pub fn check(ini: &Ini) -> Result<()> {
-    Settings::read(&ini.section_or_empty("update")).map(|_| ())
+pub fn check(product: &'static Product, ini: &Ini) -> Result<()> {
+    Settings::read(product, &ini.section_or_empty("update")).map(|_| ())
 }
 
 pub(super) fn say(message: &str) {
@@ -385,9 +418,9 @@ pub struct Options {
 }
 
 /// One pass; whether it went well.
-pub fn run(config: &Path, options: Options) -> Result<bool> {
+pub fn run(product: &'static Product, config: &Path, options: Options) -> Result<bool> {
     let ini = Ini::read(config)?;
-    let settings = Settings::read(&ini.section_or_empty("update"))?;
+    let settings = Settings::read(product, &ini.section_or_empty("update"))?;
     if !settings.check && !options.restart {
         say("release check is off ([update] check=0)");
         return Ok(true);
@@ -402,7 +435,7 @@ pub fn run(config: &Path, options: Options) -> Result<bool> {
     };
     let _announcement = Announcement::new(&settings);
     let work = || if options.restart { restart(&settings, options) } else { pass(&ini, &settings, options) };
-    if settings.check { titles::watch(&Titles::read(&ini)?, &settings.state, work) } else { work() }
+    if settings.check && product.titles { titles::watch(&Titles::read(&ini)?, &settings.state, work) } else { work() }
 }
 
 /// A planned restart: at the moment an update would choose.
@@ -411,7 +444,7 @@ fn restart(settings: &Settings, options: Options) -> Result<bool> {
         Countdown { settings, version: "a planned restart", urgent: false, started: now() }.run(|| false)?;
     }
     let systemctl = std::env::var("SYSTEMCTL").unwrap_or_else(|_| "systemctl".into());
-    let done = std::process::Command::new(systemctl).args(["restart", "warriorspy.service"]).status()?;
+    let done = std::process::Command::new(systemctl).args(["restart", settings.product.service]).status()?;
     say(if done.success() { "restarted" } else { "FAILED: systemctl could not restart the service" });
     Ok(done.success())
 }
@@ -499,9 +532,12 @@ fn pass(ini: &Ini, settings: &Settings, options: Options) -> Result<bool> {
             return Ok(false);
         }
     }
-    let output = std::process::Command::new("sh").arg(folder.join("install.sh")).current_dir(&folder).output()?;
+    let output =
+        std::process::Command::new("sh").arg(folder.join(settings.product.installer)).current_dir(&folder).output()?;
     for text in [&output.stdout, &output.stderr] {
-        String::from_utf8_lossy(text).lines().for_each(|line| say(&format!("  install.sh: {line}")));
+        String::from_utf8_lossy(text)
+            .lines()
+            .for_each(|line| say(&format!("  {}: {line}", settings.product.installer)));
     }
     if !output.status.success() {
         state.note("failed", &server.version, clock::unix().into())?;
@@ -550,8 +586,8 @@ fn fetch_release(server: &ServerRelease, settings: &Settings, into: &Path) -> st
 }
 
 /// Marks the release in `folder` as failed, so that no pass installs it again (after a rollback by hand).
-pub fn skip(config: &Path, folder: &Path) -> Result<()> {
-    let settings = Settings::read(&Ini::read(config)?.section_or_empty("update"))?;
+pub fn skip(product: &'static Product, config: &Path, folder: &Path) -> Result<()> {
+    let settings = Settings::read(product, &Ini::read(config)?.section_or_empty("update"))?;
     let manifest = Manifest::read(folder)?;
     std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&settings.state)?;
     let mut state = State::load(settings.state.join("state.json"));
@@ -568,12 +604,12 @@ mod tests {
 
     #[test]
     fn settings_have_defaults() {
-        let settings = Settings::read(&Ini::default().section_or_empty("update")).unwrap();
+        let settings = Settings::read(&SERVER, &Ini::default().section_or_empty("update")).unwrap();
         assert!(settings.self_update && settings.check);
         assert_eq!((settings.interval, settings.announce, settings.grace), (3600.0, 900.0, 300.0));
         assert_eq!(settings.keys, RELEASE_KEYS);
         let off = Ini::parse("[update]\nself_update=0\nrelease_keys=aa, bb\n").unwrap();
-        let settings = Settings::read(off.section("update").unwrap()).unwrap();
+        let settings = Settings::read(&SERVER, off.section("update").unwrap()).unwrap();
         assert!(!settings.self_update);
         assert_eq!(settings.keys, ["aa", "bb"]);
     }
@@ -595,7 +631,7 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let file = folder.path().join("status.json");
         let ini = Ini::parse(&format!("[update]\nstatus_file={}\n", file.display())).unwrap();
-        let settings = Settings::read(ini.section("update").unwrap()).unwrap();
+        let settings = Settings::read(&SERVER, ini.section("update").unwrap()).unwrap();
         assert_eq!(busy(&settings), "");
         let write = |time: f64| {
             let status = json!({ "time": time, "signed_in": 2, "online": 0, "rooms": 1, "missions": 1, "relays": 1 });
@@ -607,21 +643,22 @@ mod tests {
         assert_eq!((busy(&settings).as_str(), missions(&settings)), ("", 0));
     }
 
-    /// Settings with short times, and what the server would write.
+    /// Settings with no notice, and what the server would write. New games over the relay for 500 seconds, the end of
+    /// the wait after 1000: so far away that no slow machine gets there. A test begins the countdown earlier instead.
     fn quick(folder: &Path) -> Settings {
         let at = |name: &str| folder.join(name).display().to_string();
         let ini = format!(
-            "[update]\nstatus_file={}\nrestart_file={}\nrestart_minutes=0\ngrace_minutes=0\nrelay_wait_hours=0.0005\n\
-             relay_new_hours=0.0001\ninterval=1000\n",
+            "[update]\nstatus_file={}\nrestart_file={}\nrestart_minutes=0\ngrace_minutes=0\ninterval=1000\n",
             at("status.json"),
             at("restart.json")
         );
-        Settings::read(Ini::parse(&ini).unwrap().section("update").unwrap()).unwrap()
+        let settings = Settings::read(&SERVER, Ini::parse(&ini).unwrap().section("update").unwrap()).unwrap();
+        Settings { relay_open: 500.0, relay_wait: 1000.0, ..settings }
     }
 
     fn used(settings: &Settings, relays: i64) {
         let status = json!({ "time": now(), "signed_in": 4, "relays": relays });
-        std::fs::write(&settings.status_file, status.to_string()).unwrap();
+        publish(Path::new(&settings.status_file), &status.to_string()).unwrap();
     }
 
     fn countdown(settings: &Settings, urgent: bool) -> Countdown<'_> {
@@ -631,30 +668,39 @@ mod tests {
     #[test]
     fn a_restart_waits_for_games_over_the_relay() {
         let folder = tempfile::tempdir().unwrap();
-        let mut settings = quick(folder.path());
+        let settings = quick(folder.path());
         let restart = versions::Restart::new(&settings.restart_file);
+        let since = |seconds: f64| Countdown { started: now() - seconds, ..countdown(&settings, false) };
+        // Until `what` is so; the countdown must still be waiting then.
+        let waits_until = |waiting: &dyn Fn() -> bool, what: &dyn Fn() -> bool| {
+            while !what() {
+                assert!(waiting(), "it did not wait");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
         used(&settings, 0);
-        assert_eq!(countdown(&settings, false).wait_for_relays(&mut || true).unwrap(), Waited::No);
-        // It takes no new ones after a while (0.36 s here), and goes on after another while (1.8 s).
+        assert_eq!(since(0.0).wait_for_relays(&mut || true).unwrap(), Waited::No);
+        // First new games may begin, later not. The last one ends.
+        for (passed, open) in [(0.0, true), (500.0, false)] {
+            let _ = std::fs::remove_file(&settings.restart_file);
+            used(&settings, 1);
+            std::thread::scope(|threads| {
+                let waiting = threads.spawn(|| since(passed).wait_for_relays(&mut || true).unwrap());
+                waits_until(&|| !waiting.is_finished(), &|| restart.ahead().is_some());
+                assert_eq!((restart.relays_open(now()), restart.seconds(now())), (open, None));
+                assert!(!waiting.is_finished());
+                used(&settings, 0);
+                assert_eq!(waiting.join().unwrap(), Waited::Yes);
+            });
+        }
+        // It does not wait for ever.
         used(&settings, 1);
+        assert_eq!(since(1000.0).wait_for_relays(&mut || true).unwrap(), Waited::Yes);
+        // The whole of it.
+        std::fs::remove_file(&settings.restart_file).unwrap();
         std::thread::scope(|threads| {
-            let waiting = threads.spawn(|| countdown(&settings, false).wait_for_relays(&mut || true).unwrap());
-            while restart.ahead().is_none() {
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            assert!(restart.relays_open(now()) && restart.seconds(now()).is_none());
-            while restart.relays_open(now()) {
-                assert!(!waiting.is_finished(), "it took new ones to the end");
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            assert_eq!(waiting.join().unwrap(), Waited::Yes);
-        });
-        // The last game ends.
-        settings.relay_wait = 1000.0;
-        std::thread::scope(|threads| {
-            let waiting = threads.spawn(|| countdown(&settings, false).run(|| true).unwrap());
-            std::thread::sleep(Duration::from_millis(300));
-            assert!(!waiting.is_finished());
+            let waiting = threads.spawn(|| since(0.0).run(|| true).unwrap());
+            waits_until(&|| !waiting.is_finished(), &|| restart.ahead().is_some());
             used(&settings, 0);
             assert!(waiting.join().unwrap());
         });
@@ -664,8 +710,7 @@ mod tests {
     #[test]
     fn a_restart_that_does_not_wait() {
         let folder = tempfile::tempdir().unwrap();
-        let mut settings = quick(folder.path());
-        (settings.relay_wait, settings.interval) = (1000.0, 0.0);
+        let settings = Settings { interval: 0.0, ..quick(folder.path()) };
         used(&settings, 3);
         let brief = |countdown: Countdown<'_>, newer: bool| {
             let started = std::time::Instant::now();

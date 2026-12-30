@@ -1,0 +1,25 @@
+[package]
+name = "warriorspy-content"
+description = "WarriorSpy's content server: passes maps, mods and models between the players of a room"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+warriorspy = { path = "../server" }
+warriorspy-client.workspace = true
+warriorspy-proto.workspace = true
+log = { version = "0.4", features = ["std"] }
+rustix = { version = "1.1", features = ["process", "fs"] }
+serde_json = "1.0"
+socket2 = { version = "0.6", features = ["all"] }
+tokio = { version = "1.55", features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+
+[dev-dependencies]
+tempfile = "3"

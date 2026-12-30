@@ -123,7 +123,8 @@ If a limit on connections or handshakes was hit, the server closes the connectio
 | 9 give a key back | device key | |
 | 10 where | version | see [Where the services are](#where-the-services-are) |
 | 11 and 12 | | [leaderboards](#leaderboards) |
-| 13 to 17 | | [what players do](#what-players-do) |
+| 13 to 18 | | [what players do](#what-players-do) |
+| 19 | | [a ticket for the content server](#a-ticket-for-the-content-server) |
 | 128 to 255 | the title's own | the title's own |
 
 - A **name** has 1 to 30 characters: letters, digits and ``_[]`^{}|-``. It is shown as it was typed when it was chosen;
@@ -374,6 +375,24 @@ number come fields of up to 28 records of 9 bytes: account (8 bytes, network ord
 who asks to become one, but only where it is not 1. The same number stands in the [friends list](#friends). Only games of
 the same title get it; the website never shows it.
 
+## A ticket for the content server
+
+The content server passes maps, mods and models between the players of a room ([CONTENT.md](CONTENT.md)). It knows no
+accounts: whoever comes there shows a ticket from this one.
+
+| Operation | Fields after the title | Reply after OK |
+|---|---|---|
+| 19 ticket | name and password, or no name and a device key; room | host, port, key (32 bytes), ticket (up to 255 bytes), seconds it counts |
+
+- ROOM is a staging room, `#GSP!TITLE!NAME` or only `NAME`, that the account is in **now** with its chat connection.
+- Status 6: the title has no content server; do not ask again. Status 8: the account is not in that room, or not any
+  more. A server before 1.3.0 answers with status 1, as to every operation it does not know: that is no error either.
+- The ticket is for this account and this room only. What it allows (offering packs, or only getting them) is up to
+  the title: `content` in ARCHITECTURE.md. Ask for a new one after half of
+  the seconds that the content server's welcome names: its clock decides.
+- The host's name comes from the holder of the account key and its key comes with it, so it may be under another domain
+  than this server. A game that wants to be strict names the domains it goes to.
+
 ## Chat
 
 TCP 6667. GameSpy's Peer protocol: an IRC dialect behind a cipher. The cipher hides nothing (its key is in every
@@ -559,6 +578,8 @@ use. `I` is the host's instance key: four random bytes, the same for as long as 
   long as it has not sent more than it got) and a `06` (four times in ten seconds, until `07`). A repetition is the same
   packet, byte for byte: answer it again, and do nothing else about a MESSAGE that you know. There is no answer to
   `statechanged` = `2`: send it twice.
+- `hidden` = `1`: a game that is joined by a code or an invitation. It is in the list's answer as every other, and the
+  game decides what it shows; the website only counts it as a private game.
 - Keys that begin with `ws_` are the server's own. What a host reports there is not shown. One has a meaning:
   `ws_ping` = `off` keeps the host's distance out of the list.
 

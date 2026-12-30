@@ -54,6 +54,7 @@ metrics! {
     cloud_downloads: "Cross-save profiles sent.",
     board_results: "Leaderboard results counted.",
     board_reads: "Leaderboard requests answered.",
+    content_tickets: "Tickets for the content server given.",
 }
 
 /// The Prometheus text: the counters and `gauges` (name and current value).

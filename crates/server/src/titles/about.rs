@@ -168,6 +168,8 @@ pub fn open_game(info: &Info) -> OpenGame {
         host: value(info, "hostname").into(),
         players: number(info, "numplayers"),
         places: number(info, "maxplayers"),
+        // Games may show their own list something that the website does not: a game that is joined by a code.
+        private: value(info, "hidden") == "1",
         ..OpenGame::default()
     }
 }
@@ -181,6 +183,13 @@ pub fn version(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hidden_game_is_private() {
+        let info = |hidden: &[u8]| Info::from([(b"hidden".to_vec(), hidden.to_vec())]);
+        assert!(open_game(&info(b"1")).private);
+        assert!(!open_game(&info(b"0")).private && !open_game(&Info::new()).private);
+    }
 
     #[test]
     fn words_have_names() {

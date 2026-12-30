@@ -171,6 +171,14 @@ rooms, games on the list and how many of them are measured, sign-ins, refusals, 
 database's work waited for its thread (`database_waited_microseconds` by `database_jobs`: a slow disk shows there
 first). Only loopback and private addresses are allowed.
 
+| `[content]` | Default | for titles with `content=` ([CONTENT.md](https://github.com/FridiNaTor1/WarriorSpy/blob/main/docs/CONTENT.md)) |
+|---|---|---|
+| `server`, `key` | none | the content server's `HOST:PORT` and its public key (`warriorspy-content public-key`) |
+| `ticket_seconds` | 900 | how long a ticket counts; games fetch the next one by themselves |
+| `pack_bytes`, `day_up`, `day_down` | 2 GiB, 8 GiB, 32 GiB | the most bytes of a pack, and of an account in a day in each direction |
+
+The content server needs this server's key for tickets: `warriorspy public-key /etc/warriorspy/server.ini --tickets`.
+
 `[ports]` (`master`, `natneg`, `account`, `chat`, `list`) moves the game services. Released games expect the defaults.
 
 `[where]` tells the games that a service is on another computer or port, once it is: `chat=chat.play.example.org:6667`,
@@ -282,7 +290,8 @@ tests, builds both programs, signs the archive and publishes it. It needs the re
 waiting for games over the relay (`release build --urgent`): for security holes. By hand, the same is
 
 ```sh
-warriorspy release build X.Y.Z dist --bin x86_64=FILE --bin aarch64=FILE
+warriorspy release build X.Y.Z dist --bin x86_64=FILE --bin aarch64=FILE \
+    --bin content-x86_64=FILE --bin content-aarch64=FILE
 WARRIORSPY_SIGNING_KEY_FILE=KEYFILE warriorspy release sign dist/warriorspy-server-X.Y.Z.tar.gz
 warriorspy release verify dist/warriorspy-server-X.Y.Z.tar.gz
 ```

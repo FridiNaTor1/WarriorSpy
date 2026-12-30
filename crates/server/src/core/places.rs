@@ -13,7 +13,8 @@ const SERVICES: [&str; 7] = ["account", "chat", "list", "reports", "nat", "websi
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Places(Vec<String>);
 
-fn is_host(text: &str) -> bool {
+/// Whether a text is a host's name or IPv4 address.
+pub fn is_host(text: &str) -> bool {
     let label = |label: &str| {
         (1..=63).contains(&label.len())
             && label.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')

@@ -1,0 +1,8 @@
+# Restarts the content server when it stops answering (warriorspy-content-health.timer).
+[Unit]
+Description=WarriorSpy content health check
+After=warriorspy-content.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c '/opt/warriorspy-content/current/bin/warriorspy-content healthcheck --quiet --config /etc/warriorspy-content/content.ini || { echo "WarriorSpy content unhealthy, restarting"; systemctl restart warriorspy-content.service; }'

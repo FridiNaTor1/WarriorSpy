@@ -13,6 +13,8 @@ __pycache__/
 server.ini
 # not part of the public repository
 /docs/CUTOVER.md
+/docs/SHADOWNET.md
 /docs/ROADMAP-NOTES.md
 /tools
 /crates/client/examples/evening.rs
+/crates/content/examples/players.rs

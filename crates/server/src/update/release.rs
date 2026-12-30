@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-//! The release archive `warriorspy-server-VERSION.tar.gz`: one folder with the programs (`bin/warriorspy-ARCH`), the
-//! installer, the systemd units, the documents and `VERSION` (JSON).
+//! The release archive `warriorspy-server-VERSION.tar.gz`: one folder with the programs (`bin/warriorspy-ARCH`,
+//! `bin/warriorspy-content-ARCH`), an installer for each, the systemd units, the documents and `VERSION` (JSON).
 
 use crate::core::random;
 use crate::core::versions::Version;
@@ -19,13 +19,21 @@ pub const MAX_ARCHIVE: usize = 32 << 20;
 const MAX_UNPACKED: u64 = 256 << 20;
 
 /// What a release holds besides the programs: the path in the archive, the path in the sources, executable or not.
-const FILES: [(&str, &str, bool); 11] = [
+const FILES: [(&str, &str, bool); 19] = [
+    ("CONTENT.md", "docs/CONTENT.md", false),
     ("DEPLOY.md", "docs/DEPLOY.md", false),
     ("LICENSE", "LICENSE", false),
     ("README.md", "README.md", false),
     ("THIRD-PARTY.md", "docs/THIRD-PARTY.md", false),
+    ("content.example.ini", "deploy/content.example.ini", false),
+    ("install-content.sh", "deploy/install-content.sh", true),
     ("install.sh", "deploy/install.sh", true),
     ("server.example.ini", "deploy/server.example.ini", false),
+    ("warriorspy-content-health.service", "deploy/warriorspy-content-health.service", false),
+    ("warriorspy-content-health.timer", "deploy/warriorspy-content-health.timer", false),
+    ("warriorspy-content-update.service", "deploy/warriorspy-content-update.service", false),
+    ("warriorspy-content-update.timer", "deploy/warriorspy-content-update.timer", false),
+    ("warriorspy-content.service", "deploy/warriorspy-content.service", false),
     ("warriorspy-health.service", "deploy/warriorspy-health.service", false),
     ("warriorspy-health.timer", "deploy/warriorspy-health.timer", false),
     ("warriorspy-update.service", "deploy/warriorspy-update.service", false),
@@ -89,7 +97,7 @@ pub struct Contents<'a> {
     pub urgent: bool,
     /// The repository.
     pub sources: &'a Path,
-    /// Architecture (`x86_64`, `aarch64`) and program.
+    /// Architecture (`x86_64`, `aarch64`) and program; `content-x86_64`: the content server's.
     pub programs: &'a [(String, PathBuf)],
 }
 

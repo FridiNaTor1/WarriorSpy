@@ -67,7 +67,7 @@ to start from.
 cargo test --workspace                                # unit and integration tests
 cargo clippy --workspace --all-targets -- -D warnings
 cargo deny check
-cargo +nightly fuzz run packets                       # also: text, services
+cargo +nightly fuzz run packets                       # also: text, services, boards, content
 ```
 
 `crates/client/examples/demo.rs` fills a private server with made-up players for a look at the website. `load.rs` there

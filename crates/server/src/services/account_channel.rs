@@ -9,7 +9,7 @@ use crate::core::store::device_id;
 use crate::core::versions::{Judged, Verdict, Version};
 use crate::core::{clock, logging, random, rules};
 use crate::server::Shared;
-use crate::services::{activity, boards, cloud};
+use crate::services::{activity, boards, cloud, content};
 use crate::titles::{Access, Call, Title};
 use crate::{Error, Result, lock};
 use std::io;
@@ -147,6 +147,7 @@ async fn answer(shared: &Arc<Shared>, ip: Ipv4Addr, request: &[u8]) -> std::resu
         op::END_KEY => return end_key(shared, &fields).await,
         op::WHERE => return places(shared, &fields),
         op::BOARD_RESULT | op::BOARD_READ => return boards::answer(shared, ip, op, &fields).await,
+        op::CONTENT => return content::answer(shared, ip, &fields).await,
         op::PLAYING..=op::AVATAR => return activity::answer(shared, ip, op, &fields).await,
         _ => return refuse(Status::BadRequest),
     };

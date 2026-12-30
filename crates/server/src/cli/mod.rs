@@ -14,12 +14,14 @@ use crate::update::{release, run};
 use crate::{Error, Result, VERSION, server};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use warriorspy_proto::content::TicketKey;
 
 const HELP: &str = "\
 WarriorSpy: accounts, friends, lobbies, game lists, NAT negotiation, relay and cross-save for game ports
 
   warriorspy run CONFIG                      run the server
-  warriorspy public-key CONFIG               print the account key the clients pin
+  warriorspy public-key CONFIG [--tickets]   print the account key the clients pin; --tickets: the key by which a content
+                                             server knows this server's tickets
   warriorspy configure FILE [options]        write a new configuration
       --bind IP          listen here (default 127.0.0.1; with --internet 0.0.0.0)
       --internet         accept players from any address (default: loopback and private networks)
@@ -53,7 +55,8 @@ WarriorSpy: accounts, friends, lobbies, game lists, NAT negotiation, relay and c
                                              that waits already to go on
   warriorspy update CONFIG --restart [--now] a planned restart: waits for the games as an update does
   warriorspy update CONFIG --skip FOLDER     never install the release in FOLDER again
-  warriorspy release build VERSION OUTDIR --bin ARCH=FILE ... [--sources DIR] [--commit SHA]
+  warriorspy release build VERSION OUTDIR --bin ARCH=FILE --bin content-ARCH=FILE ...
+                                             [--sources DIR] [--commit SHA]
       --urgent           servers install it without waiting for games over the relay
   warriorspy release sign ARCHIVE            with WARRIORSPY_SIGNING_KEY or WARRIORSPY_SIGNING_KEY_FILE
   warriorspy release verify ARCHIVE [--key HEX]
@@ -62,14 +65,14 @@ WarriorSpy: accounts, friends, lobbies, game lists, NAT negotiation, relay and c
 ";
 
 /// The arguments: words in order, and `--name` options with or without a value.
-struct Arguments {
-    words: Vec<String>,
+pub struct Arguments {
+    pub words: Vec<String>,
     options: Vec<(String, String)>,
 }
 
 impl Arguments {
     /// `with_value`: the options that take a value; `flags`: those that take none.
-    fn parse(arguments: &[String], with_value: &[&str], flags: &[&str]) -> Result<Self> {
+    pub fn parse(arguments: &[String], with_value: &[&str], flags: &[&str]) -> Result<Self> {
         let mut out = Self { words: Vec::new(), options: Vec::new() };
         let mut rest = arguments.iter();
         while let Some(argument) = rest.next() {
@@ -91,21 +94,21 @@ impl Arguments {
         Ok(out)
     }
 
-    fn has(&self, name: &str) -> bool {
+    pub fn has(&self, name: &str) -> bool {
         self.options.iter().any(|(known, _)| known == name)
     }
 
-    fn get(&self, name: &str) -> Option<&str> {
+    pub fn get(&self, name: &str) -> Option<&str> {
         self.options.iter().rev().find(|(known, _)| known == name).map(|(_, value)| value.as_str())
     }
 
-    fn number<T: std::str::FromStr>(&self, name: &str, default: T) -> Result<T> {
+    pub fn number<T: std::str::FromStr>(&self, name: &str, default: T) -> Result<T> {
         let Some(text) = self.get(name) else { return Ok(default) };
         text.parse().map_err(|_| Error::Config(format!("--{name} {text}: not a number that fits")))
     }
 
     /// Exactly `N` words.
-    fn exactly<const N: usize>(&self) -> Result<[&str; N]> {
+    pub fn exactly<const N: usize>(&self) -> Result<[&str; N]> {
         let words: Vec<&str> = self.words.iter().map(String::as_str).collect();
         words.try_into().map_err(|_| Error::Config("wrong number of arguments; see warriorspy help".into()))
     }
@@ -136,10 +139,15 @@ fn run(arguments: &[String]) -> Result<bool> {
             server::run(&config).map(|()| true)
         }
         "public-key" => {
-            let [config] = parse(&[], &[])?.exactly()?.map(PathBuf::from);
+            let arguments = parse(&[], &["tickets"])?;
+            let [config] = arguments.exactly()?.map(PathBuf::from);
             let ini = Ini::read(&config)?;
             let secret = keyfile::read(Path::new(ini.section_or_empty("server").text("key", "account.key")))?;
-            println!("{}", random::hex(&warriorspy_proto::seal::public_key(&secret)));
+            let key = match arguments.has("tickets") {
+                true => TicketKey::new(&secret).public(),
+                false => warriorspy_proto::seal::public_key(&secret),
+            };
+            println!("{}", random::hex(&key));
             Ok(true)
         }
         "configure" => {
@@ -158,7 +166,7 @@ fn run(arguments: &[String]) -> Result<bool> {
             let arguments = parse(&["skip"], &["now", "check-only", "restart"])?;
             let [config] = arguments.exactly()?.map(PathBuf::from);
             if let Some(folder) = arguments.get("skip") {
-                return run::skip(&config, Path::new(folder)).map(|()| true);
+                return run::skip(&run::SERVER, &config, Path::new(folder)).map(|()| true);
             }
             rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o022));
             let options = run::Options {
@@ -166,7 +174,7 @@ fn run(arguments: &[String]) -> Result<bool> {
                 restart: arguments.has("restart"),
                 check_only: arguments.has("check-only"),
             };
-            run::run(&config, options)
+            run::run(&run::SERVER, &config, options)
         }
         "release" => releases(&parse(&["bin", "sources", "commit", "key"], &["urgent"])?).map(|()| true),
         "version" | "--version" => {
@@ -201,7 +209,7 @@ fn releases(arguments: &Arguments) -> Result<()> {
             let version = version.strip_prefix('v').unwrap_or(version);
             let programs = arguments.options.iter().filter(|(name, _)| name == "bin").map(|(_, value)| {
                 let (architecture, path) = value.split_once('=')?;
-                let plain = architecture.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_');
+                let plain = architecture.bytes().all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c));
                 (plain && !architecture.is_empty()).then(|| (architecture.to_owned(), PathBuf::from(path)))
             });
             let programs = programs.collect::<Option<Vec<_>>>().filter(|programs| !programs.is_empty());

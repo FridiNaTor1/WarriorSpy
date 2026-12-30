@@ -31,7 +31,7 @@ jobs:
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
       - name: Installer syntax
-        run: sh -n deploy/install.sh
+        run: sh -n deploy/install.sh && sh -n deploy/install-content.sh
 
   oldest-rust:
     runs-on: ubuntu-24.04
@@ -65,7 +65,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [packets, text, services, boards]
+        target: [packets, text, services, boards, content]
     steps:
       - uses: actions/checkout@v4
         with:
