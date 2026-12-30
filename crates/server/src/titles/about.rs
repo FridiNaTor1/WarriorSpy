@@ -22,7 +22,7 @@ pub struct About {
     /// Not out yet: the site shows no links.
     pub coming_soon: bool,
     /// The picture beside the name, a square PNG of at least 216 pixels (72 on a screen with three for one). Without one
-    /// the first letter of the name stands there. No picture of the game's owners.
+    /// the first letter of the name stands there. A wide one (400 pixels) is a logo, which stands above the name.
     pub icon: &'static [u8],
     /// The words that the game reports ([`crate::services::hub::Playing`]), and what people call them.
     pub modes: &'static [(&'static str, &'static str)],

@@ -12,6 +12,7 @@ pub mod fsw;
 pub mod generic;
 pub mod rerun;
 pub mod safehouse;
+pub mod thiefrush;
 
 use crate::core::boards::Boards;
 use crate::core::ini::{Ini, Section};
@@ -38,6 +39,7 @@ type Make = fn() -> Arc<dyn TitleModule>;
 const MODULES: &[(&str, &[&str], Make)] = &[
     ("generic", &[], || Arc::new(generic::Generic)),
     ("rerun", &["rerun"], || Arc::new(rerun::ReRun)),
+    ("thiefrush", &["thiefrush"], || Arc::new(thiefrush::ThiefRush)),
     ("sly1", &["sly1"], || Arc::new(safehouse::SLY1)),
     ("sly2", &["sly2"], || Arc::new(safehouse::SLY2)),
     ("sly3", &["sly3"], || Arc::new(safehouse::SLY3)),
@@ -219,6 +221,8 @@ pub struct Texts {
     pub coming_soon: bool,
     /// The picture beside the name, a PNG, or empty.
     pub icon: Cow<'static, [u8]>,
+    /// Its width and height, if it is so wide that it stands above the name.
+    pub logo: Option<(u32, u32)>,
     /// Changes with the title's pictures: browsers keep them by their address.
     pub pictures: String,
 }
@@ -234,6 +238,13 @@ fn read_icon(path: &str) -> std::result::Result<Vec<u8>, String> {
     }
     let picture = std::fs::read(path).map_err(wrong)?;
     if picture.starts_with(b"\x89PNG\r\n\x1a\n") { Ok(picture) } else { Err("not a PNG picture".into()) }
+}
+
+/// The width and height of a PNG picture that is wider than high by a quarter or more.
+fn wide(picture: &[u8]) -> Option<(u32, u32)> {
+    let number = |at: usize| Some(u32::from_be_bytes(picture.get(at..at + 4)?.try_into().ok()?));
+    let (width, height) = (number(16)?, number(20)?);
+    (height > 0 && width / 5 >= height / 4).then_some((width, height))
 }
 
 impl Texts {
@@ -255,6 +266,7 @@ impl Texts {
         Ok(Self {
             slug: if about.slug.is_empty() { name } else { about.slug }.into(),
             pictures: random::hex(&pictures.finalize()[..4]),
+            logo: wide(&icon),
             icon,
             project: text("project", about.project),
             text: text("about", about.text),
@@ -689,6 +701,8 @@ mod tests {
             assert!(of(name).icon.starts_with(b"\x89PNG") && of(name).pictures.len() == 8, "{name}");
         }
         assert!(of("plain").icon.is_empty() && of("again").icon.ends_with(b"and more"));
+        assert_eq!((of("test").logo, of("again").logo), (None, None), "square, and no picture at all");
+        assert_eq!(wide(include_bytes!("../../static/games/thiefrush.png")), Some((400, 206)));
         assert_ne!(of("test").pictures, of("again").pictures, "other pictures, another address");
         for (_, _, make) in MODULES {
             let module = make();

@@ -133,21 +133,23 @@ impl Site {
         if !some.is_empty() {
             return format!("<p class=\"live\">{}</p>\n", some.join(", "));
         }
-        let quiet = if title.about.coming_soon { "" } else { "Nobody online right now" };
+        let quiet = if title.about.coming_soon || !title.services.list { "" } else { "Nobody online right now" };
         format!("<p class=\"live quiet\">{quiet}</p>\n")
     }
 
     /// The card of a game on the list. `level`: of its heading.
     pub(super) fn game_card(&self, title: &Title, level: u8) -> String {
         let about = &title.about;
-        let mut links = format!(r#"<a href="/games/{}">Open games and more</a>"#, quote(&about.slug));
+        let more = if title.services.list { "Open games and more" } else { "Achievements and more" };
+        let mut links = format!(r#"<a href="/games/{}">{more}</a>"#, quote(&about.slug));
         links.push_str(&outside(title));
         format!(
             r#"<li class="card game">
-<h{level}>{}<span><a href="/games/{}">{}</a>{}</span></h{level}>
+<h{level}{}>{}<span><a href="/games/{}">{}</a>{}</span></h{level}>
 {}{}{}<p class="links">{links}</p>
 </li>
 "#,
+            if about.logo.is_some() { r#" class="named""# } else { "" },
             icon(title, 56),
             quote(&about.slug),
             escape(&title.label),
@@ -184,7 +186,8 @@ impl Site {
         let still = request.query("refresh") == "off";
         let about = &title.about;
         let mut body = format!(
-            "<h1 class=\"game-name\">{}<span>{}{}</span></h1>\n{}{}{}",
+            "<h1 class=\"game-name{}\">{}<span>{}{}</span></h1>\n{}{}{}",
+            if about.logo.is_some() { " named" } else { "" },
             icon(title, 72),
             escape(&title.label),
             soon(title),
@@ -383,6 +386,13 @@ pub fn icon(title: &Title, size: u32) -> String {
         let letter: String =
             title.label.chars().find(|c| c.is_alphanumeric()).into_iter().flat_map(char::to_uppercase).collect();
         return format!(r#"<span class="icon size{size}" aria-hidden="true">{}</span>"#, escape(&letter));
+    }
+    if let Some((width, height)) = about.logo {
+        return format!(
+            r#"<img class="logo size{size}" src="/games/{}/icon.png?v={}" alt="" width="{width}" height="{height}">"#,
+            quote(&about.slug),
+            about.pictures
+        );
     }
     format!(
         r#"<img class="icon" src="/games/{}/icon.png?v={}" alt="" width="{size}" height="{size}">"#,

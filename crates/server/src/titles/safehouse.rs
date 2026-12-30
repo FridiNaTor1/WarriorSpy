@@ -46,11 +46,10 @@ macro_rules! numbered {
 }
 
 const GAME: About = About {
-    platforms: "Linux, Windows, macOS, Android",
+    platforms: "Linux, Windows, macOS, Android, Meta Quest, iOS, Nintendo Switch",
     project: "SafeHouse",
     repo: PROJECT,
     download: concat!("https://github.com/FridiNaTor1/SafeHouse", "/releases"),
-    coming_soon: true,
     notice: "The names and pictures of the trophies are in the players' own copies of the games.",
     ..About::NOTHING
 };
@@ -63,27 +62,33 @@ const COLLECTION: About = About {
 };
 
 static ONE: About = About {
+    icon: include_bytes!("../../static/games/sly1.png"),
     text: "The first adventure of the raccoon and his gang, native on today's machines, with saves that come along.",
     achievements: collection::SLY1,
     ..COLLECTION
 };
 static TWO: About = About {
+    icon: include_bytes!("../../static/games/sly2.png"),
     text: "The gang goes after the Clockwerk parts, native on today's machines, with saves that come along.",
     achievements: collection::SLY2,
     ..COLLECTION
 };
 static THREE: About = About {
+    icon: include_bytes!("../../static/games/sly3.png"),
     text: "A bigger gang and the Cooper vault, native on today's machines, with saves that come along.",
     achievements: collection::SLY3,
     ..COLLECTION
 };
 static FOUR: About = About {
+    icon: include_bytes!("../../static/games/sly4.png"),
+    coming_soon: true,
     text: "Through the ages of the Cooper clan, native on today's machines, with saves that come along.",
     achievements: numbered!(0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32
         33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49),
     ..GAME
 };
 static HACKPACK: About = About {
+    icon: include_bytes!("../../static/games/hackpack.png"),
     text: "Three arcades with 60 stages: hack, run and roll for the best score of each.",
     achievements: trophies!(
         0 "Three stages" "Open 3 stages of the arcades",

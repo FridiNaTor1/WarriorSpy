@@ -3,6 +3,16 @@
 Installed servers update themselves (`docs/DEPLOY.md`, Updates). Every release so far can go back to the one before it
 with the same accounts and the same configuration.
 
+## 1.4.1
+
+Nothing changes for the games.
+
+- **Logos on the website**: a wide picture (`icon=` or a title's own) stands above the game's name. ThiefRush, the Sly
+  Cooper games and Bentley's Hackpack have theirs.
+- **ThiefRush** has words of its own on the website. Its section in a configuration stays as it is.
+- SafeHouse's games no longer say "Coming soon", except the fourth. They still need `website=1` to be shown.
+- Games without matches are not said to have nobody online.
+
 ## 1.4.0
 
 Nothing changes for the games that are out: every request they send gets the same answer as from 1.3.0.
