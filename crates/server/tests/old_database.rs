@@ -97,7 +97,7 @@ fn a_database_of_release_1_0_0() {
     let now = rusqlite::Connection::open(&path).unwrap();
     assert_eq!(rows(&now, &known), before, "not one row changed");
     let added: Vec<_> = tables(&now).into_iter().filter(|name| !known.contains(name)).collect();
-    assert_eq!(added, ["title_achievements", "title_avatars", "title_privacy"]);
+    assert_eq!(added, ["title_achievements", "title_avatars", "title_board_scores", "title_privacy", "title_saves"]);
     drop(now);
 
     server.run();

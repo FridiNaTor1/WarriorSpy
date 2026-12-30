@@ -25,18 +25,18 @@ use warriorspy_proto::channel::{Status, op, push_field};
 use warriorspy_proto::is_field;
 
 /// The most lines of one reply.
-const MAX_LINES: i64 = 100;
+pub(super) const MAX_LINES: i64 = 100;
 /// The fields of a line: rank, account, name, games, rating, columns, counters.
 const LINE_FIELDS: &str = "7";
 /// The longest name of a content.
 const MAX_CONTENT: usize = 32;
 
-fn text(field: &[u8], most: usize) -> Option<&str> {
+pub(super) fn text(field: &[u8], most: usize) -> Option<&str> {
     std::str::from_utf8(field).ok().filter(|text| text.len() <= most && (text.is_empty() || is_field(field)))
 }
 
 /// A decimal number without a sign.
-fn number(field: &[u8]) -> Option<i64> {
+pub(super) fn number(field: &[u8]) -> Option<i64> {
     let plain = (1..=18).contains(&field.len()) && field.iter().all(u8::is_ascii_digit);
     plain.then(|| std::str::from_utf8(field).ok()?.parse().ok()).flatten()
 }
@@ -90,6 +90,12 @@ pub fn result(boards: &Boards, fields: &[&[u8]]) -> std::result::Result<NewResul
 #[must_use]
 pub fn wanted(account: i64, fields: &[&[u8]]) -> Option<(u32, View, i64)> {
     let &[board, view, at, count] = fields else { return None };
+    let (view, count) = which(account, view, at, count)?;
+    Some((number(board)?.try_into().ok()?, view, count))
+}
+
+/// Which lines, and how many.
+pub(super) fn which(account: i64, view: &[u8], at: &[u8], count: &[u8]) -> Option<(View, i64)> {
     let at = if at.is_empty() { None } else { Some(number(at)?) };
     let view = match view {
         b"rank" => View::From(at.unwrap_or(1)),
@@ -100,7 +106,7 @@ pub fn wanted(account: i64, fields: &[&[u8]]) -> Option<(u32, View, i64)> {
         _ => return None,
     };
     let count = number(count).filter(|count| (1..=MAX_LINES).contains(count))?;
-    Some((number(board)?.try_into().ok()?, view, count))
+    Some((view, count))
 }
 
 fn list(numbers: &[i64]) -> String {
@@ -163,10 +169,11 @@ type Reply = Result<std::result::Result<Vec<u8>, Status>>;
 async fn hand_in(shared: &Shared, title: Arc<crate::titles::Title>, account: i64, fields: &[&[u8]]) -> Reply {
     let Some(boards) = &title.boards else { return Ok(Err(Status::Disabled)) };
     let allowed = {
+        let key = (account, title.board_results.map(|_| title.name.clone()));
         let mut window = lock(&shared.board_window);
-        let allowed = window.count(&account) < shared.limits.board_results;
+        let allowed = window.count(&key) < title.board_results.unwrap_or(shared.limits.board_results);
         if allowed {
-            window.add(account);
+            window.add(key);
         }
         allowed
     };

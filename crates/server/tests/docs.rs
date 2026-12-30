@@ -5,6 +5,7 @@
 use warriorspy::core::limits::Limits;
 use warriorspy::core::random::hex;
 use warriorspy::services::boards::digest;
+use warriorspy::services::cloud::MAX_DESCRIPTION;
 use warriorspy_proto::channel::{self, op};
 use warriorspy_proto::gamespy::{ChatStream, ListCipher, qr2_response};
 use warriorspy_proto::{natneg, seal};
@@ -81,6 +82,7 @@ fn numbers_in_protocol() {
         (UpdateRequired, "update required"),
         (Implausible, "implausible"),
         (NotCounted, "not counted"),
+        (Changed, "changed"),
     ];
     for (status, name) in statuses {
         assert!(PROTOCOL.contains(&format!("\n| {} | {name} |", status as u8)), "{name}");
@@ -105,10 +107,15 @@ fn numbers_in_protocol() {
         (op::PRIVACY, "privacy"),
         (op::AVATAR, "avatar"),
         (op::CONTENT, "ticket"),
+        (op::CLOUD_LIST, "saves"),
+        (op::SCORE, "hand in a score"),
+        (op::SCORES, "read scores"),
     ];
     for (number, name) in operations {
         assert!(PROTOCOL.contains(&format!("\n| {number} {name} |")), "{name}");
     }
+    assert!(PROTOCOL.contains(&format!("\nOperation {}, fields after the title: name, password, what", op::MANAGE)));
+    assert!(PROTOCOL.contains(&format!("in up to {MAX_DESCRIPTION} bytes")));
     assert!(PROTOCOL.contains(&format!("at most {} bytes of plaintext", channel::MAX_REQUEST - seal::TAG)));
     assert!(PROTOCOL.contains(&format!("at most\n{} bytes each", channel::CLOUD_CHUNK)));
     assert!(PROTOCOL.contains(&format!("0 to {} bytes", natneg::RELAY_LIMIT)));

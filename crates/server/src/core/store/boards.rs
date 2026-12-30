@@ -9,8 +9,8 @@
 
 use crate::Result;
 use crate::core::boards::{Boards, Numbers, Total};
-use crate::core::store::order::{Place, VISIBLE, read_place};
-use crate::core::store::{Relation, Store};
+use crate::core::store::Store;
+use crate::core::store::order::Which;
 use rusqlite::{Connection, OptionalExtension, Row, ToSql, params};
 use serde_json::{Map, Value};
 use std::cmp::Ordering;
@@ -125,6 +125,8 @@ pub struct Contradiction {
 pub struct Size {
     /// Players on boards; one on three boards counts three times.
     pub totals: i64,
+    /// Scores on boards with names.
+    pub scores: i64,
     pub results: i64,
     pub ids: i64,
     pub disputed: i64,
@@ -190,7 +192,8 @@ impl Store {
         keep: u64,
         now: i64,
     ) -> Result<bool> {
-        let before = self.place(title, new.board, account)?;
+        let which = Which::Number(new.board);
+        let before = self.place(title, which, account)?;
         let change = self.db.transaction()?;
         let known = change
             .prepare_cached("INSERT OR IGNORE INTO title_board_ids(account,title,id) VALUES(?,?,?)")?
@@ -248,8 +251,8 @@ impl Store {
             )?
             .execute(params![account, title, keep.min(1 << 40).cast_signed()])?;
         change.commit()?;
-        match self.place(title, new.board, account) {
-            Ok(now) => self.moved(title, new.board, before, now),
+        match self.place(title, which, account) {
+            Ok(now) => self.moved(title, which, before, now),
             Err(_) => self.forget_order(), // it counted all the same
         }
         Ok(true)
@@ -257,16 +260,7 @@ impl Store {
 
     /// Where an account stands: its rank.
     pub fn board_rank(&self, title: &str, board: u32, account: i64) -> Result<Option<i64>> {
-        let Some(place) = self.place(title, board, account)? else { return Ok(None) };
-        self.in_order(title, board, |order| rank(order, &place))
-    }
-
-    fn place(&self, title: &str, board: u32, account: i64) -> Result<Option<Place>> {
-        let sql = format!(
-            "SELECT behind, since, account FROM title_board_totals WHERE title=? AND board=? AND account=? AND {VISIBLE}"
-        );
-        let mut query = self.db.prepare_cached(&sql)?;
-        Ok(query.query_row(params![title, board, account], read_place).optional()?)
+        self.rank(title, board.into(), account)
     }
 
     /// The players on a board.
@@ -276,53 +270,15 @@ impl Store {
 
     /// At most `count` lines of a board, best first, and how many players the view has in all.
     pub fn board(&self, title: &str, boards: &Boards, board: u32, view: View, count: i64) -> Result<(i64, Vec<Line>)> {
-        let size = self.board_size(title, board)?;
-        let last = (size - count + 1).max(1);
-        let first = match view {
-            View::From(rank) => rank.max(1),
-            View::Bottom => last,
-            View::Around(account) => match self.board_rank(title, board, account)? {
-                Some(rank) => (rank - count / 2).min(last).max(1),
-                None => return Ok((size, Vec::new())),
-            },
-            View::Player(account) => {
-                let place: Vec<Place> = self.place(title, board, account)?.into_iter().collect();
-                return Ok((size, self.lines(title, boards, board, &place)?));
-            }
-            View::Friends(account, first) => {
-                let mut places: Vec<Place> = Vec::new();
-                places.extend(self.place(title, board, account)?);
-                for (friend, _, relation) in self.friend_list(account)? {
-                    if relation == Relation::Friend {
-                        places.extend(self.place(title, board, friend)?);
-                    }
-                }
-                places.sort_unstable();
-                let shown = places.iter().skip((first.max(1) - 1) as usize).take(count.max(0) as usize);
-                let shown: Vec<Place> = shown.copied().collect();
-                return Ok((places.len() as i64, self.lines(title, boards, board, &shown)?));
-            }
-        };
-        let from = (first - 1).min(size) as usize;
-        let count = count.max(0) as usize;
-        let shown =
-            self.in_order(title, board, |order| order.iter().skip(from).take(count).copied().collect::<Vec<_>>())?;
-        Ok((size, self.lines(title, boards, board, &shown)?))
-    }
-
-    /// The lines of some players, with their ranks.
-    fn lines(&self, title: &str, boards: &Boards, board: u32, places: &[Place]) -> Result<Vec<Line>> {
-        let ranks =
-            self.in_order(title, board, |order| places.iter().map(|place| rank(order, place)).collect::<Vec<_>>())?;
+        let (players, places) = self.places(title, board.into(), view, count)?;
         let sql = "SELECT t.account, a.nick, t.games, t.rating, t.columns, t.counters FROM title_board_totals t \
                    JOIN accounts a ON a.id=t.account WHERE t.account=? AND t.title=? AND t.board=?";
         let mut query = self.db.prepare_cached(sql)?;
         let mut out = Vec::new();
-        for (place, rank) in places.iter().zip(ranks) {
-            let Some(rank) = rank else { continue };
+        for (rank, place) in places {
             out.extend(query.query_row(params![place.2, title, board], |row| line(boards, row, rank)).optional()?);
         }
-        Ok(out)
+        Ok((players, out))
     }
 
     /// Rates every total of a title anew: the configuration may have another rule since. The changed ones are written.
@@ -453,8 +409,9 @@ impl Store {
     pub fn remove_from_boards(&mut self, title: &str, account: i64) -> Result<usize> {
         let change = self.db.transaction()?;
         change.execute("DELETE FROM title_board_results WHERE account=? AND title=?", params![account, title])?;
-        let boards =
-            change.execute("DELETE FROM title_board_totals WHERE account=? AND title=?", params![account, title])?;
+        let boards = change
+            .execute("DELETE FROM title_board_totals WHERE account=? AND title=?", params![account, title])?
+            + change.execute("DELETE FROM title_board_scores WHERE account=? AND title=?", params![account, title])?;
         change.commit()?;
         self.forget_order();
         Ok(boards)
@@ -558,23 +515,20 @@ impl Store {
             (one("SELECT COUNT(*) FROM title_board_totals")?, one("SELECT COUNT(*) FROM title_board_results")?);
         let ids = one("SELECT COUNT(*) FROM title_board_ids")?;
         let games = one("SELECT COUNT(*) FROM title_board_games")?;
+        let scores = one("SELECT COUNT(*) FROM title_board_scores")?;
         // What a row takes beside its texts: the record, its place in the indexes.
         let result = one("SELECT CAST(COALESCE(AVG(length(columns)+length(counters)+length(content)+length(version)\
              +length(platform)+length(witness)+COALESCE(length(replay),0)),0) AS INTEGER)+200 FROM \
              (SELECT * FROM title_board_results ORDER BY number DESC LIMIT 1000)")?;
         Ok(Size {
             totals,
+            scores,
             results,
             ids,
             disputed: one("SELECT COUNT(*) FROM title_board_results WHERE mark=2")?,
-            bytes: results * result + ids * 40 + totals * 400 + games * 40,
+            bytes: results * result + ids * 40 + totals * 400 + games * 40 + scores * 200,
         })
     }
-}
-
-/// The rank of a place, from 1.
-fn rank(order: &[Place], place: &Place) -> Option<i64> {
-    order.binary_search(place).ok().map(|at| at as i64 + 1)
 }
 
 fn line(boards: &Boards, row: &Row<'_>, rank: i64) -> rusqlite::Result<Line> {
@@ -683,6 +637,7 @@ mod tests {
     use super::*;
     use crate::core::boards::example;
     use crate::core::password::{Letters, Verifier, scheme};
+    use crate::core::store::order::Place;
     use crate::core::store::test_store;
 
     const RACE: &str = "race";

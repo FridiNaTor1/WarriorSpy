@@ -3,6 +3,28 @@
 Installed servers update themselves (`docs/DEPLOY.md`, Updates). Every release so far can go back to the one before it
 with the same accounts and the same configuration.
 
+## 1.4.0
+
+Nothing changes for the games that are out: every request they send gets the same answer as from 1.3.0.
+
+- **SafeHouse's games** as titles: `sly1`, `sly2`, `sly3`, `hackpack` and `sly4` (`docs/ARCHITECTURE.md`). They are off
+  until a configuration has their sections.
+- **The trophies of the first three games** as achievements, 36 each, with the names, grades, texts and pictures of The Sly
+  Collection. An achievement can have a grade now, which the website shows.
+- **Score boards** (operations 21 and 22, `score_boards=`): boards with a name that keep each player's best score. Whoever
+  has no account can read them, too.
+- **Saves describe themselves** and say which save they replace, so that no device overwrites what another one uploaded
+  meanwhile (operation 4 with two more fields, status 13). One request tells of the saves of all titles (operation 20).
+- **`cloud_ops` and `board_results` of a title**, for games that need another number than the rest.
+- **Players can delete their account** and get a copy of what the server stores about them, on the website. Changing the
+  password and the name, signing out everywhere, and deleting also work from a game (operation 23). An administrator's
+  account cannot be deleted.
+- `website=0` keeps a title off the website. SafeHouse's titles have it until `website=1` stands in their sections.
+
+**Going back** to 1.3.0: it opens the same database and leaves the new tables alone. Accounts that were deleted stay so. It
+does not know SafeHouse's games and does not start with their sections, unless each of them says
+`services=accounts, cloud, news`; then it serves their accounts and saves.
+
 ## 1.3.0
 
 Nothing changes for a server that does not use it: every game that plays with 1.2.1 plays with this one, both ways.

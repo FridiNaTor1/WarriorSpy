@@ -9,7 +9,7 @@
 use super::http::{Request, Response, escape, quote};
 use super::pages::{self, Layout, csrf_field, done, problem};
 use super::{DAY, Page, Session, Site, Stop, token_matches};
-use crate::core::store::{Account, AdminEntry, Contradiction, Kept, Mark, Missing, Store};
+use crate::core::store::{Account, AdminEntry, Contradiction, Kept, Mark, Missing, Store, is_deleted};
 use crate::core::{clock, logging, random, rules};
 use crate::titles::Titles;
 use crate::{Result, VERSION, lock};
@@ -204,6 +204,28 @@ fn versions_card(session: &Session, titles: &Titles) -> String {
 <div class="wide"><table><thead><tr><th>Game</th><th>Newest</th><th>Seen</th><th>Minimum</th><th>Older ones refused</th><th></th></tr></thead><tbody>{body}</tbody></table></div>
 <p class="hint">When a release turns out bad, let older versions play until a good one is out. The minimum of the
 configuration counts all the same.</p></section>"#
+    )
+}
+
+/// An account's scores on the boards with names, each with a button to take it away.
+fn scores_table(session: &Session, id: i64, scores: &[(String, String, i64, i64)]) -> String {
+    if scores.is_empty() {
+        return String::new();
+    }
+    let csrf = csrf_field(session);
+    let lines: String = scores
+        .iter()
+        .map(|(title, board, value, time)| {
+            let (title, board) = (escape(title), escape(board));
+            format!(
+                r#"<tr><td>{title}, {board}</td><td>{value}</td><td>{}</td><td><form method="post" action="/admin/boards" class="inline">{csrf}<input type="hidden" name="id" value="{id}"><input type="hidden" name="title" value="{title}"><input type="hidden" name="result" value="score"><input type="hidden" name="board" value="{board}"><button>Remove</button></form></td></tr>"#,
+                clock::stamp(*time)
+            )
+        })
+        .collect();
+    format!(
+        "<div class=\"wide\"><table><thead><tr><th>Score board</th><th>Best</th><th>Since</th><th></th></tr></thead>\
+         <tbody>{lines}</tbody></table></div>\n"
     )
 }
 
@@ -529,10 +551,10 @@ impl Site {
     async fn account_body(&self, session: &Session, account: &Account, done_: &str, error: &str) -> Result<String> {
         let (id, csrf) = (account.id, csrf_field(session));
         let look = move |store: &mut Store| {
-            let boards = (store.boards_of(id)?, store.kept_results(Some(id), 20, 0)?);
+            let boards = (store.boards_of(id)?, store.kept_results(Some(id), 20, 0)?, store.scores_of(id)?);
             Ok((store.friend_count(id)?, store.former_names(id)?, boards))
         };
-        let (friends, former, (boards, results)) = self.shared.db.call(look).await?;
+        let (friends, former, (boards, results, scores)) = self.shared.db.call(look).await?;
         let own = id == session.of.account.id;
         let action = |name: &str, label: &str| {
             format!(
@@ -561,7 +583,7 @@ impl Site {
             items += &rows(&[("Reserved former names", kept.join(", "))]);
         }
         let mut board_card = String::new();
-        if !boards.is_empty() || !results.is_empty() {
+        if !boards.is_empty() || !results.is_empty() || !scores.is_empty() {
             let lines: String = boards
                 .iter()
                 .map(|(title, board, games, rating)| {
@@ -569,6 +591,8 @@ impl Site {
                 })
                 .collect();
             let mut titles: Vec<&str> = boards.iter().map(|(title, ..)| title.as_str()).collect();
+            titles.extend(scores.iter().map(|(title, ..)| title.as_str()));
+            titles.sort_unstable();
             titles.dedup();
             let buttons: String = titles
                 .iter()
@@ -579,16 +603,19 @@ impl Site {
                     )
                 })
                 .collect();
+            let scores = scores_table(session, id, &scores);
             board_card = format!(
                 r#"<section class="card" id="boards"><h2>Leaderboards</h2>
 <div class="wide"><table><thead><tr><th>Board</th><th>Games</th><th>Rating</th></tr></thead><tbody>{lines}</tbody></table></div>
-<div class="actions">{buttons}</div>
+{scores}<div class="actions">{buttons}</div>
 <h3>Newest results</h3>{}
 <p class="hint">Older results are not kept one by one; the totals have them. What is removed cannot be handed in again.</p></section>"#,
                 results_table(session, &results)
             );
         }
-        let note = if own {
+        let note = if is_deleted(&account.nick) {
+            r#"<p class="hint">The player deleted this account. Only its number is left.</p>"#
+        } else if own {
             r#"<p class="hint">This is your account: you cannot disable it or revoke your own admin flag.</p>"#
         } else {
             ""
@@ -619,7 +646,7 @@ while ({} days).</p>
             tags(account),
             done(done_text(done_)),
             problem(error),
-            self.settings.keep_names / DAY
+            self.settings.names.keep / DAY
         ))
     }
 
@@ -715,6 +742,7 @@ while ({} days).</p>
         let (size, disputed, missing, contradicting) = self.shared.db.call(look).await?;
         let items = rows(&[
             ("Places on boards", size.totals.to_string()),
+            ("Scores on boards with names", size.scores.to_string()),
             ("Results kept", format!("{} (at most {} for an account)", size.results, self.shared.limits.board_kept)),
             ("Results counted ever", size.ids.to_string()),
             ("Size in the database", megabytes(size.bytes)),
@@ -764,6 +792,15 @@ contradicts many others is itself a sign: "These are fine" takes everything off 
             let boards = self.shared.db.call(move |store| store.remove_from_boards(&from, id)).await?;
             self.record(admin, "remove from boards", id, format!("{name}: {boards} board(s)")).await?;
             return Ok(Response::redirect(format!("/admin/account?id={id}&done=boards")));
+        }
+        if request.field("result") == "score" {
+            let (from, board) = (name.clone(), request.field("board").to_owned());
+            let shown: String = board.chars().take(32).collect();
+            if !self.shared.db.call(move |store| store.remove_score(&from, &board, id)).await? {
+                return Ok(pages::error(404, "There is no such score (any more)."));
+            }
+            self.record(admin, "remove score", id, format!("{name}: {shown}")).await?;
+            return Ok(Response::redirect(format!("/admin/account?id={id}&done=result")));
         }
         if request.field("result") == "against" {
             let many = self.shared.db.call(move |store| store.settle_against(id)).await?;

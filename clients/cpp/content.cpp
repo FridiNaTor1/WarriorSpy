@@ -187,7 +187,11 @@ struct Line {
     Handshake handshake;
     std::string in, out;
     Time began = Clock::now(), heard = began, pinged{}, opened{};
-    std::deque<Time> pings;
+    struct Ping {
+        Time at;
+        uint64_t sent;  // bytes of pieces before it
+    };
+    std::deque<Ping> pings;
     uint32_t next = 1;
     // The piece that comes in.
     uint32_t number = 0, piece = 0;
@@ -265,7 +269,8 @@ struct ContentSource::Impl {
     Delay delay;
     Gentle gentleDown, gentleUp;
     Time updated = Clock::now(), poured = updated, idleSince = updated;
-    uint64_t gotBytes = 0, sentBytes = 0;
+    uint64_t gotBytes = 0, sentBytes = 0, arrivedBytes = 0;  // arrivedBytes: of those sent, how many are there
+    uint64_t gotBefore = 0, arrivedBefore = 0;
     double tokens = 0;
     bool pacing = false, moving = false;
     std::thread thread;
@@ -765,6 +770,7 @@ struct ContentSource::Impl {
             if (!wantsLine() || fetch || now < retry) return;
             if (!ticket || ticketAge(now) > 0.8) return getTicket();
             line.emplace();
+            arrivedBytes = arrivedBefore = sentBytes;  // what was on the way is lost
             line->socket = std::make_unique<Socket>(addresses[address % addresses.size()]);
             return;
         }
@@ -902,7 +908,8 @@ struct ContentSource::Impl {
             case kind::piece: arrived(read, now); break;
             case kind::pong: {
                 if (line->pings.empty()) break;
-                delay.sample(seconds(now - line->pings.front()), now);
+                delay.sample(seconds(now - line->pings.front().at));
+                arrivedBytes = std::max(arrivedBytes, line->pings.front().sent);
                 line->pings.pop_front();
                 break;
             }
@@ -1036,23 +1043,30 @@ struct ContentSource::Impl {
         for (const auto& [id, offer] : offers) up |= !offer.want.empty() || !offer.sending.empty();
         for (const auto& [id, need] : needs) down |= !need.asked.empty();
         moving = up || down;
-        const auto pause = !moving ? 20000ms : gotBytes + sentBytes > 25000 ? 25ms : 50ms;
+        const auto pause = !moving ? 20000ms : gotBytes - gotBefore + sentBytes - arrivedBytes > 25000 ? 25ms : 50ms;
         if (now - line->pinged >= pause && line->pings.size() < 64) {
             std::string body;
             put(body, uint64_t(line->pings.size()), 8);
             send(kind::ping, body);
-            line->pings.push_back(now);
+            line->pings.push_back({now, sentBytes});
             line->pinged = now;
         }
         const double time = seconds(now - updated);
         if (time < 0.1) return;
-        updated = now;
-        const double open = line->pings.empty() ? 0 : seconds(now - line->pings.front());
-        if (const auto waiting = delay.take(open)) {
-            if (down) gentleDown.update(*waiting, double(gotBytes) / time);
-            if (up) gentleUp.update(*waiting, double(sentBytes) / time);
+        const double open = line->pings.empty() ? 0 : seconds(now - line->pings.front().at);
+        const auto way = delay.take(open);
+        if (way) {
+            // Without holding back the queue is ours all the time: nothing to learn from, and it starts anew afterwards.
+            if (!limit.gentle) gentleDown = gentleUp = Gentle(delay.shortest());
+            else if (down) gentleDown.update(*way, double(gotBytes - gotBefore) / time);
+            if (up && limit.gentle) gentleUp.update(*way, double(arrivedBytes - arrivedBefore) / time);
         }
-        gotBytes = sentBytes = 0;
+        // A lost packet holds everything up, and what comes after it came in all of this time.
+        if (way || !moving || time > 2) {
+            updated = now;
+            gotBefore = gotBytes;
+            arrivedBefore = arrivedBytes;
+        }
         const auto speed = uint64_t(pace(limit.down, gentleDown));
         const double change = double(speed) - double(line->told);
         if (speed != line->told && (!speed || !line->told || std::abs(change) > 0.03 * double(line->told))) {

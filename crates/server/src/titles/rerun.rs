@@ -24,6 +24,7 @@ macro_rules! achievement {
             id: $id,
             title: $title,
             text: $text,
+            grade: None,
             hidden: false,
             goal: $goal,
             parts: $parts,

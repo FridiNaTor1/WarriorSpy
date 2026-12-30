@@ -8,7 +8,7 @@ use crate::Result;
 use crate::core::password::Letters;
 use crate::core::store::{Audience, Device, Renamed, Store};
 use crate::core::{clock, logging, random, rules};
-use crate::services::{activity, friends};
+use crate::services::{account, activity, friends};
 use std::sync::Arc;
 use warriorspy_proto::channel::Status;
 
@@ -21,6 +21,7 @@ const TAKEN: &str = "That username is taken.";
 enum Part {
     Name,
     Password,
+    Delete,
 }
 
 impl Site {
@@ -114,7 +115,7 @@ online menu of a game.</p>
         let (account, csrf) = (&session.of.account, session.csrf());
         let since =
             if account.created == 0 { "before December 2026".into() } else { clock::long_date(account.created) };
-        let next = account.nick_changed + self.settings.cooldown;
+        let next = account.nick_changed + self.settings.names.cooldown;
         let hint = if account.nick_changed != 0 && next > clock::unix() {
             format!(
                 "You can choose another username again on {}. Until then you can change capitals and small letters \
@@ -125,7 +126,7 @@ online menu of a game.</p>
             format!(
                 "3 to 16 letters and digits, starting with a letter. You can change it once every {} days; changing \
                  only capitals and small letters does not count.",
-                self.settings.cooldown / DAY
+                self.settings.names.cooldown / DAY
             )
         };
         let rename = format!(
@@ -206,12 +207,30 @@ opens a game for others.</p>
 Afterwards every device has to sign in again.</p>
 </form>
 </section>
-{devices}"#,
+{devices}
+<section class="card" id="data">
+<h2>Your data</h2>
+<p>Everything the server stores about you, as a file: <a href="/account/data">warriorspy.json</a>. The saves themselves
+are in the games.</p>
+<h3>Delete the account</h3>
+{}
+<form method="post" action="/account/delete">
+{csrf_input}
+<label for="delete-password">Current password</label>
+<input id="delete-password" name="password" type="password" autocomplete="current-password" maxlength="30" required>
+<label class="choice"><input type="checkbox" name="sure" value="1" required> Delete my account, for every game</label>
+<button>Delete the account</button>
+<p class="hint">Your saves on the server, friends, scores and achievements go with it, at once and for good. Saves on your
+own devices stay. Nobody else can take your name for {} days.</p>
+</form>
+</section>"#,
             done(done_text),
             escape(&account.nick),
             account.id,
             error(Part::Name),
-            error(Part::Password)
+            error(Part::Password),
+            error(Part::Delete),
+            self.settings.names.keep / DAY
         );
         Ok(Layout::new("Your account", Some(session)).at("/account").status(status).html(&body))
     }
@@ -282,7 +301,7 @@ Afterwards every device has to sign in again.</p>
         if nick == before {
             problem = Some("That is your username already.".into());
         }
-        if problem.is_none() && !same && changed != 0 && changed + self.settings.cooldown > clock::unix() {
+        if problem.is_none() && !same && changed != 0 && changed + self.settings.names.cooldown > clock::unix() {
             problem = Some("You changed your username recently.".into());
         }
         if problem.is_none() && !same && self.name_taken(&nick, id).await? {
@@ -304,7 +323,7 @@ Afterwards every device has to sign in again.</p>
 
     /// Changes a name and tells the friends who are online; why not, if so.
     pub(super) async fn give_name(&self, id: i64, nick: String, own: bool) -> Result<std::result::Result<(), String>> {
-        let (hub, keep) = (Arc::clone(&self.shared.hub), self.settings.keep_names);
+        let (hub, keep) = (Arc::clone(&self.shared.hub), self.settings.names.keep);
         let job = move |store: &mut Store| {
             let renamed = store.rename(id, &nick, own, keep)?;
             friends::changed(store, &hub, &[id])?;
@@ -382,6 +401,36 @@ Afterwards every device has to sign in again.</p>
             log::info!("account {id} signed out a device on the website");
         }
         Ok(Response::redirect("/account?done=device"))
+    }
+
+    /// A copy of what is stored about the player.
+    pub(super) async fn own_data(&self, request: &Request) -> Page {
+        let Some(session) = self.session(request).await? else { return Ok(Response::redirect("/login")) };
+        let id = session.of.account.id;
+        let copy = self.shared.db.call(move |store| store.copy_of(id)).await?;
+        let mut response = Response::file(format!("{copy:#}").as_bytes(), "application/json");
+        response.cache = false;
+        response.headers.push(("Content-Disposition", "attachment; filename=\"warriorspy.json\"".into()));
+        Ok(response)
+    }
+
+    pub(super) async fn delete_account(&self, request: &Request) -> Page {
+        let session = self.authorised(request).await?;
+        let mut problem = (request.field("sure") != "1").then_some("Tick the box if you are sure.");
+        if problem.is_none() {
+            problem = self.password_problem(request, &session, "password").await?;
+        }
+        if problem.is_none() && !account::delete(&self.shared, &session.of.account).await? {
+            problem = Some("An administrator's account cannot be deleted. Give up the rights first.");
+        }
+        if let Some(problem) = problem {
+            return self.refused(request, session, Part::Delete, problem, "").await;
+        }
+        let body = r#"<section class="card narrow"><h1>Your account is deleted</h1>
+<p>Everything that belonged to it is gone from the server.</p></section>"#;
+        let mut response = Layout::new("Account deleted", None).html(body);
+        self.cookie(&mut response, &self.session_cookie, "", 0);
+        Ok(response)
     }
 
     pub(super) async fn logout(&self, request: &Request) -> Page {

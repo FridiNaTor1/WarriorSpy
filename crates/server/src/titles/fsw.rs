@@ -3,7 +3,7 @@
 //! which the same releases bring.
 
 use super::about::{self, About, OpenGame};
-use super::{Defaults, Services, TitleModule};
+use super::{Defaults, Services, TitleModule, generic::Generic};
 use crate::core::versions::Version;
 use warriorspy_proto::qr2::Info;
 
@@ -102,7 +102,7 @@ fn map(info: &Info) -> Option<Map<'_>> {
 pub struct FullSpectrumWarrior;
 
 impl TitleModule for FullSpectrumWarrior {
-    fn defaults(&self, _name: &str) -> Defaults {
+    fn defaults(&self, name: &str) -> Defaults {
         Defaults {
             label: "Full Spectrum Warrior".into(),
             services: Services::ALL,
@@ -120,6 +120,7 @@ impl TitleModule for FullSpectrumWarrior {
             outdated_news: "This version of Full Spectrum Warrior is too old for WarriorSpy. \
                             Update the game to play online."
                 .into(),
+            ..Generic.defaults(name)
         }
     }
 
@@ -148,7 +149,7 @@ impl TitleModule for FullSpectrumWarrior {
 pub struct TenHammers;
 
 impl TitleModule for TenHammers {
-    fn defaults(&self, _name: &str) -> Defaults {
+    fn defaults(&self, name: &str) -> Defaults {
         Defaults {
             label: "Full Spectrum Warrior: Ten Hammers".into(),
             services: Services::ALL,
@@ -162,6 +163,7 @@ impl TitleModule for TenHammers {
             newest_only: true,
             outdated_news: "This version of Ten Hammers is too old for WarriorSpy. Update the game to play online."
                 .into(),
+            ..Generic.defaults(name)
         }
     }
 

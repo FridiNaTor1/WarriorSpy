@@ -7,16 +7,23 @@
 //!                                                            most 60000 bytes; then OK and the slot's fields
 //! DOWNLOAD                                                   OK and the slot's fields, then the bundle in records
 //! DELETE                                                     OK or EMPTY
+//! LIST titles                                                OK, then of each save: title, the slot's fields, number of
+//!                                                            description fields, those fields
+//!
+//! UPLOAD size, sha256, platform, version, profile, saved, size of the description, sha256 of the save it replaces
+//!                                                            as above, with the description in one record before the
+//!                                                            bundle; or CHANGED: another save is there
 //! ```
 //!
-//! Every request starts with title, name and password (or no name and a device key). The slot's fields: size, sha256, uploaded, platform, version,
-//! profile, saved.
+//! Every request starts with title, name and password (or no name and a device key). The slot's fields: size, sha256,
+//! uploaded, platform, version, profile, saved.
 
 use crate::Result;
-use crate::core::store::{CloudInfo, pack, unpack};
+use crate::core::store::{CloudInfo, Replaces, Store, pack, unpack};
 use crate::lock;
 use crate::server::Shared;
-use crate::services::account_channel::{Channel, proof, title};
+use crate::services::account_channel::{Channel, Refused, proof, title};
+use crate::titles::Title;
 use sha2::{Digest, Sha256};
 use std::io;
 use std::net::Ipv4Addr;
@@ -33,6 +40,10 @@ const GRACE: Duration = Duration::from_secs(30);
 const PACE: usize = 4096;
 /// The longest profile name (the game's own limit).
 const MAX_PROFILE: usize = 15;
+/// The longest description of a save.
+pub const MAX_DESCRIPTION: usize = 5120;
+/// The most titles of one LIST: their saves with the longest descriptions fit into one record.
+const MAX_LISTED: usize = 10;
 
 /// Latin-1, as the games write their profile names.
 fn from_latin1(bytes: &[u8]) -> String {
@@ -51,6 +62,24 @@ fn push_info(out: &mut Vec<u8>, info: &CloudInfo) {
     push_field(out, info.version.as_bytes());
     push_field(out, &to_latin1(&info.profile));
     push_field(out, info.saved.to_string().as_bytes());
+}
+
+/// A save with what the game says about it.
+fn push_described(out: &mut Vec<u8>, info: &CloudInfo, description: &[u8]) {
+    push_info(out, info);
+    let parts = description.chunks(255);
+    push_field(out, parts.len().to_string().as_bytes());
+    parts.for_each(|part| push_field(out, part));
+}
+
+/// The answer to an upload that would replace something else than the game believes.
+fn changed(present: Option<(CloudInfo, Vec<u8>)>) -> Vec<u8> {
+    let mut out = vec![Status::Changed as u8];
+    push_field(&mut out, if present.is_some() { b"1" } else { b"0" });
+    if let Some((info, description)) = present {
+        push_described(&mut out, &info, &description);
+    }
+    out
 }
 
 /// A place among the transfers, for as long as it is held.
@@ -119,10 +148,71 @@ fn announced(fields: &[&[u8]]) -> Option<CloudInfo> {
     valid.then_some(info)
 }
 
+/// What a newer game adds to its upload: the size of the description, and which save goes.
+fn described(fields: &[&[u8]]) -> Option<(usize, Replaces)> {
+    let &[size, replaces] = fields else { return fields.is_empty().then_some((0, Replaces::Any)) };
+    let size = std::str::from_utf8(size).ok().filter(|size| size.bytes().all(|c| c.is_ascii_digit()))?;
+    let replaces = match replaces {
+        b"" => Replaces::Nothing,
+        b"*" => Replaces::Any,
+        sha if sha.len() == 32 => Replaces::This(sha.to_vec()),
+        _ => return None,
+    };
+    Some((size.parse().ok().filter(|&size| size <= MAX_DESCRIPTION)?, replaces))
+}
+
+/// The titles of a LIST: names with spaces between them, or nothing for every title with the same accounts. Only those
+/// with cross-save count.
+fn listed(shared: &Shared, own: &Title, names: &[u8]) -> Option<Vec<(String, bool)>> {
+    let fits = |title: &Title| title.realm == own.realm && title.services.cloud;
+    let titles: Vec<_> = if names.is_empty() {
+        shared.titles.iter().filter(|title| fits(title)).collect()
+    } else {
+        let names = names.split(|&c| c == b' ').map(|name| shared.titles.get(name));
+        names.flatten().filter(|title| fits(title)).collect()
+    };
+    if !names.is_empty() && titles.len() > MAX_LISTED {
+        return None;
+    }
+    let mut out: Vec<(String, bool)> = titles.iter().map(|title| (title.name.clone(), title.is_home())).collect();
+    out.dedup();
+    Some(out)
+}
+
+/// LIST: what the launcher of several games shows, without a request for each.
+pub(super) async fn list(
+    shared: &Arc<Shared>,
+    ip: Ipv4Addr,
+    fields: &[&[u8]],
+) -> std::result::Result<Vec<u8>, Refused> {
+    let &[name, nick, secret, names] = fields else { return Err(Ok(Status::BadRequest)) };
+    let title = title(shared, name, |title| title.services.cloud).ok_or(Ok(Status::Disabled))?;
+    let proof = proof(nick, secret).ok_or(Ok(Status::BadRequest))?;
+    let account =
+        shared.signin.prove(ip.into(), &title.realm, proof, false).await.map_err(Err)?.map_err(Ok)?.account.id;
+    if !lock(&shared.activity_ops).take(account, 1.0) {
+        return Err(Ok(Status::Limited));
+    }
+    let titles = listed(shared, title, names).ok_or(Ok(Status::BadRequest))?;
+    let job = move |store: &mut Store| {
+        let mut out = vec![Status::Ok as u8];
+        let mut found = 0;
+        for (title, home) in titles {
+            let Some(info) = store.cloud_info(account, &title, home)?.filter(|_| found < MAX_LISTED) else { continue };
+            found += 1;
+            push_field(&mut out, title.as_bytes());
+            push_described(&mut out, &info, &store.cloud_description(account, &title, &info)?);
+        }
+        Ok(out)
+    };
+    shared.db.call(job).await.map_err(Err)
+}
+
 pub async fn serve(shared: &Arc<Shared>, channel: &mut Channel<'_>, ip: Ipv4Addr, request: &[u8]) -> Result<()> {
-    let Some((op, fields)) =
-        parse_message(request).filter(|(op, fields)| fields.len() == if *op == op::CLOUD_UPLOAD { 9 } else { 3 })
-    else {
+    let known = |op: u8, fields: usize| {
+        fields == 3 && op != op::CLOUD_UPLOAD || matches!(fields, 9 | 11) && op == op::CLOUD_UPLOAD
+    };
+    let Some((op, fields)) = parse_message(request).filter(|(op, fields)| known(*op, fields.len())) else {
         return Ok(channel.status(Status::BadRequest).await?);
     };
     let Some(title) = title(shared, fields[0], |title| title.services.cloud) else {
@@ -136,10 +226,12 @@ pub async fn serve(shared: &Arc<Shared>, channel: &mut Channel<'_>, ip: Ipv4Addr
         Err(status) => return Ok(channel.status(status).await?),
     };
     let allowed = {
+        // A title with a number of its own does not use up what the others have.
+        let key = (account, title.cloud_ops.map(|_| title.name.clone()));
         let mut window = lock(&shared.cloud_window);
-        let allowed = window.count(&account) < shared.limits.cloud_ops;
+        let allowed = window.count(&key) < title.cloud_ops.unwrap_or(shared.limits.cloud_ops);
         if allowed {
-            window.add(account);
+            window.add(key);
         }
         allowed
     };
@@ -194,23 +286,30 @@ pub async fn serve(shared: &Arc<Shared>, channel: &mut Channel<'_>, ip: Ipv4Addr
             Ok(())
         }
         _ => {
-            let Some(info) = announced(&fields[3..]) else {
+            let Some((info, more)) = announced(&fields[3..9]).zip(described(&fields[9..])) else {
                 return Ok(channel.status(Status::BadRequest).await?);
             };
-            upload(shared, channel, (account, ip), title.name.clone(), home, title.cloud_bytes, info).await
+            upload(shared, channel, (account, ip), title, info, more).await
         }
     }
+}
+
+/// The save that is there, with its description.
+fn present(store: &Store, account: i64, title: &str, home: bool) -> Result<Option<(CloudInfo, Vec<u8>)>> {
+    let Some(info) = store.cloud_info(account, title, home)? else { return Ok(None) };
+    let description = store.cloud_description(account, title, &info)?;
+    Ok(Some((info, description)))
 }
 
 async fn upload(
     shared: &Arc<Shared>,
     channel: &mut Channel<'_>,
     (account, ip): (i64, Ipv4Addr),
-    title: String,
-    home: bool,
-    cap: Option<u64>,
+    title: &Title,
     info: CloudInfo,
+    (described, replaces): (usize, Replaces),
 ) -> Result<()> {
+    let (cap, title, home) = (title.cloud_bytes, title.name.clone(), title.is_home());
     if info.size.unsigned_abs() > cap.unwrap_or(shared.limits.cloud_bytes) {
         log::warn!("account {account} cross-save refused: {} bytes over the cap", info.size);
         return Ok(channel.status(Status::TooLarge).await?);
@@ -219,10 +318,29 @@ async fn upload(
         log::warn!("account {account} cross-save refused: storage full");
         return Ok(channel.status(Status::Full).await?);
     }
+    if replaces != Replaces::Any {
+        let (title, replaces) = (title.clone(), replaces.clone());
+        let look = move |store: &mut Store| {
+            let present = present(store, account, &title, home)?;
+            Ok((replaces.takes(present.as_ref().map(|(info, _)| info)), present))
+        };
+        // Before the save travels for nothing. What counts is the look when it is stored.
+        if let (false, present) = shared.db.call(look).await? {
+            return Ok(channel.send(&changed(present)).await?);
+        }
+    }
     let Some(transfer) = Transfer::start(shared, account, ip).await else {
         return Ok(channel.status(Status::Limited).await?);
     };
     channel.status(Status::Ok).await?;
+    let description = if described == 0 {
+        Vec::new()
+    } else {
+        match transfer.step(0, channel.receive(MAX_DESCRIPTION, 60)).await? {
+            Some(description) if description.len() == described => description,
+            _ => return Ok(channel.status(Status::BadRequest).await?),
+        }
+    };
     let size = info.size as usize;
     let mut data = Vec::new();
     while data.len() < size {
@@ -239,13 +357,21 @@ async fn upload(
         return Ok(channel.status(Status::BadRequest).await?);
     };
     let (stored, platform) = (packed.len(), info.platform.clone());
-    let info = shared.db.call(move |store| {
-        store.cloud_put(account, &title, home, &info, &packed)?;
-        store.cloud_info(account, &title, home)
+    let stored_now = shared.db.call(move |store| {
+        let done = if described == 0 && replaces == Replaces::Any {
+            store.cloud_put(account, &title, home, &info, &packed).map(|()| true)
+        } else {
+            store.cloud_replace((account, &title, home), &info, &packed, &description, &replaces)
+        }?;
+        Ok((done, present(store, account, &title, home)?))
     });
-    let info = match info.await {
+    let info = match stored_now.await {
         Err(error) if error.cannot_store() => return Ok(channel.status(Status::Full).await?),
-        info => info?.ok_or(crate::Error::Damaged("the cross-save just stored is gone"))?,
+        done => match done? {
+            (true, Some((info, _))) => info,
+            (true, None) => return Err(crate::Error::Damaged("the cross-save just stored is gone")),
+            (false, present) => return Ok(channel.send(&changed(present)).await?),
+        },
     };
     shared.metrics.cloud_uploads.one();
     log::info!("account {account} cross-save uploaded from {platform}: {size} bytes, {stored} stored");

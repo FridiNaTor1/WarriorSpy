@@ -56,11 +56,14 @@ underscores).
 | `update_minutes` | 60 | the time that players have for the update. A `minimum` counts all the same, and at once. With 0 there is no such time, and `newest_only` also counts for a `latest` set by hand |
 | `outdated_news` | an English sentence | the news for builds that send no version while a `minimum` is set |
 | `cloud_bytes` | `[limits] cloud_bytes` | the largest cross-save of this title |
+| `cloud_ops`, `board_results` | shared `[limits]` | cross-save requests, and results and scores handed in, an hour for an account in this title alone. Without them the titles share the numbers of `[limits]` |
 | `relay_sessions_per_ip` | shared `[limits]` allowance | an independent per-address limit for this title, counting both endpoints once. The global relay count and traffic limits still apply |
 | `relay_rate`, `relay_packets` | shared `[limits]` | bytes and datagrams a second per player over the relay, for games that send more than others |
 | `content` | 0 | who may offer packs on the [content server](CONTENT.md): `host` (of the staging room), `members` (everybody in it), 0: the title does not use it |
 | `content_bytes` | `[content] pack_bytes` | the largest pack of this title |
 | `boards` and `board_...` | none | [leaderboards](#leaderboards) |
+| `score_boards` | the module's | [score boards](#score-boards); empty for none |
+| `website` | 1, SafeHouse's titles 0 | 0: the website does not show the title |
 | `about`, `platforms` | the module's | the website's text about the game, and its platforms (separated by commas) |
 | `project`, `repo`, `download` | the module's | the open-source project that people play the game with, and its links. `label` is the game's name, which lists, cards and friends show; the game's page names the project and says that it is not the owners' |
 | `icon` | the module's | a file with the picture beside the game's name: PNG, square, best 256 pixels, at most 512 KiB, read at the start. Without one the first letter of the name stands there |
@@ -125,6 +128,35 @@ change: the server rates everybody anew when it starts. A server cannot tell whe
 refuses what cannot be, counts each result once, and compares what the machines of one game say about each other.
 `core/boards.rs` has the rules, `core/store/boards.rs` the tables, `services/boards.rs` the two operations.
 
+### Score boards
+
+Boards with a name that keep one number for each player, the best. Nothing is added up.
+
+```
+score_boards = Level[A-T] most 1-99999999, any% least 2400000-360000000
+```
+
+Each has its name, `most` or `least` for what is the best, and the numbers that a game can have. `[A-T]` at the end of a
+name (capitals, small letters or digits) stands for that many boards. Turning the order round is possible at any time: the
+server orders the scores anew when it starts. The panel shows an account's scores and takes them away.
+`core/scores.rs` has the rules, `core/store/scores.rs` the table (`title_board_scores`), `services/scores.rs` the two
+operations.
+
+### SafeHouse's titles
+
+`titles/safehouse.rs` has the modules `sly1`, `sly2`, `sly3`, `hackpack` and `sly4`: accounts, cross-save (4 MiB, 120
+requests an hour each), news, their trophies as achievements (those of the first three games with names, grades and
+pictures in `titles/collection.rs`), and a score board for each of the 60 stages of Bentley's Hackpack. They need no key. In a configuration that shares the accounts of another title:
+
+```
+[title:sly1]
+accounts=fswps2pal
+services=accounts, cloud, news
+```
+
+and the same for the others (the third line is for 1.3.0, which would otherwise not start with them). Without `accounts=` in the first and with `accounts=sly1` in the others they have accounts of
+their own. **Decide before the first player comes:** nothing here joins or parts accounts later.
+
 ## Connection quality
 
 Every title with `list` has it, and there is nothing to set. The server times the challenges that hosts answer anyway
@@ -162,7 +194,8 @@ such names are on `accounts`; they work for the first server, too.
 - **An account's number is never given again.** Saves, scores and other servers refer to it, and SQLite would give the
   last account's number to the next one. A deleted account therefore keeps its row: empty its verifier and salt, set
   `disabled`, give it a name that no game can send (`#` and the number), and delete its rows in the other tables.
-  Nothing does that yet; the trigger `title_accounts_stay` refuses to delete a row, and `title_accounts_number` to
+  `core/store/own.rs` does that for the player, in every table that refers to `accounts(id)`, so a module's table needs
+  nothing but that reference. Packs on the content server go with `warriorspy-content admin`; the trigger `title_accounts_stay` refuses to delete a row, and `title_accounts_number` to
   change a number.
 
 - `warriorspy db migrate` tries the move on a copy, compares a digest of every row that existed before, and only then
@@ -170,7 +203,7 @@ such names are on `accounts`; they work for the first server, too.
 - `warriorspy db downgrade` removes all of that but the leaderboards, the achievements, the avatars and the players' privacy. It
   refuses while the other tables hold something,
   unless `--force`; on a server that people play on they always do. Leaderboards with rows (`title_board_...`),
-  `title_achievements`, `title_avatars`, `title_privacy` and `title_rerun_profiles` stay in the file: no older server looks at them, and they
+  `title_achievements`, `title_avatars`, `title_privacy`, `title_rerun_profiles` and `title_saves` stay in the file: no older server looks at them, and they
   are there again after the next move.
 - A schema 6 can come when going back to the first server is no longer wanted.
 
@@ -197,6 +230,9 @@ account does now is only in memory (`services/hub.rs`).
 `title_devices` holds the device keys: the key's hash, the account, and what the owner sees on the website (device,
 platform, since, last used). A row also names the time of the password it was made with and counts only while the
 account still has that time, so keys end as well when the first server changes a password.
+
+`title_saves` has what a game says about its save, with the save's SHA-256: when an older game replaces the save, the old
+words do not count any more.
 
 `title_board_totals` has a row for each account on each board: games, the sums without their caps, the rating, and
 since when. `title_board_results` keeps the newest results one by one (`board_kept` for each account and title), to
@@ -265,6 +301,9 @@ Everything a game can see is the same. These things are different on purpose:
 | Games played | not known | first and last time and time signed in, per account and title |
 | The website | one game, the account | every game that shares the accounts, open games, players' pages, friends |
 | Leaderboards | none | operations 11 and 12, for titles that describe some |
+| Score boards | none | operations 21 and 22, for titles that name some |
+| Deleting an account, a copy of the data | not possible | on the website, the first in games too (operation 23) |
+| Uploading a save | replaces whatever is there | can say which one it replaces, and describe itself |
 | Staging rooms of one connection | any number | four |
 | Leaving a staging room | ends all invites that the player sent | ends those into that room |
 | A player whom the host removed | comes back with its old invite | needs a new invite |

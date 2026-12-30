@@ -75,5 +75,5 @@ is the load test, `browse.rs` the one of the game list with its measured hosts. 
 
 ## Licence
 
-MIT, see [LICENSE](LICENSE). The pictures of achievements in `crates/server/static/achievements` are not under it: they
-belong to the owners of the games.
+MIT, see [LICENSE](LICENSE). The pictures of achievements in `crates/server/static/achievements` and the names and
+texts in `crates/server/src/titles/collection.rs` are not under it: they belong to the owners of the games.

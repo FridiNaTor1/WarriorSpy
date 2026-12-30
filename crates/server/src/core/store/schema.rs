@@ -27,7 +27,7 @@ fn added(db: &Connection) -> Result<Vec<String>> {
 /// How the names of the leaderboards' tables start.
 const BOARDS: &str = "title_board_";
 /// What else stays in the file when it goes back to the first server: who hid something finds it hidden afterwards.
-const KEPT: [&str; 4] = ["title_achievements", "title_avatars", "title_privacy", "title_rerun_profiles"];
+const KEPT: [&str; 5] = ["title_achievements", "title_avatars", "title_privacy", "title_rerun_profiles", "title_saves"];
 
 /// The tables both servers share.
 pub const SHARED: [&str; 7] = ["accounts", "sessions", "friends", "invites", "cloud", "settings", "admin_log"];
@@ -91,6 +91,7 @@ fn apply(db: &Transaction<'_>, found: i64) -> Result<()> {
         // cloud: cross-save, one profile per account, zlib-compressed; sha is the SHA-256 of the plain bundle.
         // admin_log: admin 0 is the command line.
         // title_cloud: cross-save of the titles that share another title's accounts.
+        // title_saves: a game's description of the cross-save with this SHA-256 (cloud.rs).
         // title_passwords: the passwords that are stored as typed; those without a row are in capitals.
         // title_names: former names, kept for their account.
         // title_played: time signed in, per account and title.
@@ -99,6 +100,7 @@ fn apply(db: &Transaction<'_>, found: i64) -> Result<()> {
         // title_privacy: who may see what an account plays; friends when there is no row.
         // title_avatars: the number of the picture chosen in a title; 1 when there is no row.
         // title_board_...: leaderboards (boards.rs). A result's replay is always empty yet.
+        // title_board_scores: the best score of each account on a board with a name (scores.rs).
         "CREATE TABLE IF NOT EXISTS sessions (
             id BLOB PRIMARY KEY, account INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
             csrf BLOB NOT NULL, created INTEGER NOT NULL, seen INTEGER NOT NULL, ip TEXT);
@@ -171,6 +173,15 @@ fn apply(db: &Transaction<'_>, found: i64) -> Result<()> {
         CREATE TABLE IF NOT EXISTS title_board_missing (
             title TEXT NOT NULL, board INTEGER NOT NULL, content TEXT NOT NULL, times INTEGER NOT NULL,
             first INTEGER NOT NULL, last INTEGER NOT NULL, PRIMARY KEY(title, board, content));
+        CREATE TABLE IF NOT EXISTS title_board_scores (
+            account INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE, title TEXT NOT NULL,
+            board TEXT NOT NULL, value INTEGER NOT NULL, behind INTEGER NOT NULL, since INTEGER NOT NULL,
+            version TEXT NOT NULL, platform TEXT NOT NULL, PRIMARY KEY(account, title, board)) WITHOUT ROWID;
+        CREATE INDEX IF NOT EXISTS title_board_scores_order
+            ON title_board_scores(title, board, behind, since, account);
+        CREATE TABLE IF NOT EXISTS title_saves (
+            account INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE, title TEXT NOT NULL,
+            sha BLOB NOT NULL, description BLOB NOT NULL, PRIMARY KEY(account, title)) WITHOUT ROWID;
         CREATE TABLE IF NOT EXISTS title_achievements (
             account INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE, title TEXT NOT NULL,
             achievement INTEGER NOT NULL, earned INTEGER NOT NULL, progress INTEGER NOT NULL,

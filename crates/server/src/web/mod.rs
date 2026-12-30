@@ -20,6 +20,7 @@ use crate::core::net::{self, Connections, is_local};
 use crate::core::random;
 use crate::core::store::WebSession;
 use crate::server::Shared;
+use crate::services::account::Names;
 use crate::{Error, Result, lock};
 use http::{Request, Response, Unread};
 use std::collections::HashMap;
@@ -51,10 +52,7 @@ pub struct Settings {
     secure: bool,
     proxy: bool,
     origin: String,
-    /// Seconds between two changes of a name.
-    cooldown: i64,
-    /// Seconds a former name stays its owner's.
-    keep_names: i64,
+    pub names: Names,
     /// Seconds a session may last, and may be idle.
     pub lifetime: i64,
     pub idle: i64,
@@ -76,8 +74,10 @@ impl Settings {
             secure: web.boolean("secure", internet)?,
             proxy: web.boolean("proxy", false)?,
             origin: web.text("origin", "").trim_end_matches('/').into(),
-            cooldown: web.number("nick_cooldown_days", 30)? * DAY,
-            keep_names: web.number("name_reserved_days", 90)?.max(0) * DAY,
+            names: Names {
+                cooldown: web.number("nick_cooldown_days", 30)? * DAY,
+                keep: web.number("name_reserved_days", 90)?.max(0) * DAY,
+            },
             lifetime: web.number("session_days", 7)? * DAY,
             idle: web.number("idle_hours", 24)? * 3600,
             admin_age: web.number("admin_hours", 12)? * 3600,
@@ -232,7 +232,7 @@ impl Site {
     }
 
     async fn route(&self, request: &Request) -> Page {
-        const PATHS: [&str; 18] = [
+        const PATHS: [&str; 20] = [
             "/",
             "/games",
             "/friends",
@@ -242,6 +242,8 @@ impl Site {
             "/account/name",
             "/account/password",
             "/account/devices",
+            "/account/data",
+            "/account/delete",
             "/logout",
             "/admin",
             "/admin/news",
@@ -265,6 +267,8 @@ impl Site {
             ("POST", "/account/name") => self.rename(request).await,
             ("POST", "/account/password") => self.change_password(request).await,
             ("POST", "/account/devices") => self.end_devices(request).await,
+            ("GET", "/account/data") => self.own_data(request).await,
+            ("POST", "/account/delete") => self.delete_account(request).await,
             ("POST", "/logout") => self.logout(request).await,
             ("GET", "/admin") => self.admin_home(request).await,
             ("POST", "/admin/news") => self.admin_news(request).await,

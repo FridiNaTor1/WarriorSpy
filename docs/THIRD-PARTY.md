@@ -4,7 +4,7 @@ The programs of a release contain these libraries.
 
 SQLite, inside `libsqlite3-sys`, is in the public domain. musl, the C library of the static programs, is MIT licensed: Copyright © 2005-2020 Rich Felker, et al. The Rust standard library is MIT OR Apache-2.0.
 
-The pictures of achievements in `crates/server/static/achievements` belong to the owners of the games; the notice beside them says whose they are. They are not under this project's licence.
+The pictures of achievements in `crates/server/static/achievements`, and the names and texts in `crates/server/src/titles/collection.rs`, belong to the owners of the games; the notice beside the pictures says whose they are. They are not under this project's licence.
 
 | Library | Licence | Source |
 |---|---|---|

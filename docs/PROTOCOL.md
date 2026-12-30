@@ -106,6 +106,7 @@ The first field of every request is the title's name. After the reply the server
 | 10 | update required | fields: newest version (may be empty), oldest version allowed |
 | 11 | implausible | a leaderboard result that no game can have: do not send it again |
 | 12 | not counted | a leaderboard result that does not count at present: keep it and try again days later |
+| 13 | changed | another save is there than the one that was to be replaced; its fields follow |
 
 If a limit on connections or handshakes was hit, the server closes the connection without an answer.
 
@@ -125,6 +126,9 @@ If a limit on connections or handshakes was hit, the server closes the connectio
 | 11 and 12 | | [leaderboards](#leaderboards) |
 | 13 to 18 | | [what players do](#what-players-do) |
 | 19 | | [a ticket for the content server](#a-ticket-for-the-content-server) |
+| 20 | | [cross-save](#several-titles-descriptions-and-no-blind-overwriting) |
+| 21 and 22 | | [score boards](#score-boards) |
+| 23 | | [changing the account](#changing-the-account) |
 | 128 to 255 | the title's own | the title's own |
 
 - A **name** has 1 to 30 characters: letters, digits and ``_[]`^{}|-``. It is shown as it was typed when it was chosen;
@@ -153,7 +157,7 @@ If a limit on connections or handshakes was hit, the server closes the connectio
 A device key is 32 random bytes that stand for the password on one device. `device` is a name for the player's list on
 the website, text of at most 32 characters, for example `Linux PC`; do not send names of people or machines.
 
-**Signing in with it:** wherever a request has a name and a password (operations 2 to 6, 11, 12 and those of a title's module),
+**Signing in with it:** wherever a request has a name and a password (operations 2 to 6, 11 to 22 and those of a title's module),
 send an **empty name** and the **32 bytes of the key** as the password. The reply to 2 has the account's present name.
 
 - The server keeps only the key's hash. Store the key like a password: readable for the player only, not in logs, not
@@ -167,6 +171,21 @@ send an **empty name** and the **32 bytes of the key** as the password. The repl
 - One key serves all titles that share their accounts.
 - A server without device keys answers status 1 to operation 8, one that cannot store the key now status 5: use operation
   2 with the password then, and go on without a key.
+
+### Changing the account
+
+Operation 23, fields after the title: name, password, what, value. The password must be there; a device key is not
+enough here.
+
+| what | value | |
+|---|---|---|
+| `password` | the new one | OK: every device key and website session has ended, so sign in again with the new password |
+| `name` | the new one | OK and the name; status 3: taken, or no name that a player may choose; status 4 with one field: the Unix time from which on the name may change again (30 days after the last change; capitals and small letters of the own name may change at any time) |
+| `signout` | empty | OK: every device key and website session has ended |
+| `delete` | empty | OK: the account and all that the server had of it are gone, for every title that shares it. Status 1 for an administrator's account |
+
+Ask the player twice before `delete`. Nobody else can take the name for 90 days. Players find all of this, and a copy of
+what the server stores about them, on the website, too.
 
 ### Versions
 
@@ -265,7 +284,29 @@ the old save as it was. To avoid replacing a newer save from another device, ask
 before you use them.
 
 Defaults: 16 MiB for a save (status 7 above it), 20 requests an hour for an account (status 4), two transfers of one
-account at the same time.
+account at the same time. A title can have other numbers.
+
+### Several titles, descriptions, and no blind overwriting
+
+| Operation | Fields after title, name, password | |
+|---|---|---|
+| 4 upload | size, sha256, platform, version, profile, saved, described, replaces | see below |
+| 20 saves | titles | reply: OK, then of each save there is: title, the save's fields, number of description fields, those fields |
+
+A game may **describe** its save in up to 5120 bytes of its own, for example for a list of saves: `described` is their
+number, decimal. After the OK they come first, in one record of their own (none for 0), then the save as above. The
+server does not look inside. Reading, put the description's fields together: each has up to 255 bytes.
+
+`replaces` says which save the player saw: its SHA-256, 32 bytes; empty for "there was none"; `*` for any. If another
+one is there, the server answers **status 13** and stores nothing: at once, or at the end when it came during the upload.
+Its fields: `1`, the save's fields, the number of description fields, those fields; or only `0` when there is none (any
+more). Let the player choose, and send the upload again with the new SHA-256.
+
+`titles` of operation 20 are names with single spaces between them, at most ten; empty for every title that shares the
+accounts. The reply has at most ten saves. Titles without a save, or that the server does not know, are left out. It does
+not count as one of the requests an hour.
+
+A server from before these forms answers status 1.
 
 ## Leaderboards
 
@@ -325,6 +366,30 @@ the ones you know**; another number of them says how far. Ranks are among all pl
 rating the one who had it first is ahead, so no two share a rank. The names are the accounts' present ones.
 
 Defaults: 60 results an hour for an account, two requests to read a second and twenty at once (status 4).
+
+## Score boards
+
+For titles whose configuration names some. A board has a **name** (letters, digits and `_-.%`, at most 32) and keeps one
+number for each player, the best: the greatest, or for times the least. What the number means is the game's business.
+
+| Operation | Fields after title, name, password | Fields of an OK reply |
+|---|---|---|
+| 21 hand in a score | version, platform, board, value | better (`1`, or `0`: the old one stays), best, rank, players |
+| 22 read scores | version, board, view, at, count | players, fields in a line, then the lines |
+
+- `value` is decimal text without a sign. **Keep the best score that is not handed in yet, and offer it again until the
+  server answers 0 or 11.** Handing in the same one twice changes nothing. Status 11: no game can have this number; 12:
+  the server has no such board, perhaps not yet.
+- `rank` is from 1. It is empty when the account is not shown.
+- `view`, `at` and `count` are those of the [leaderboards](#leaderboards). Of two with the same number the one who had it
+  first is ahead.
+- `fields in a line` is 7 today: rank, account number, name, value, version, platform, time (Unix seconds). Skip fields
+  after the ones you know.
+- **Without an account:** with an empty name and an empty password operation 22 shows `rank`, `bottom`, and `around` and
+  `player` of a given account; the others get status 1.
+
+The limits are those of the leaderboards: 60 an hour handed in, two requests to read a second. A title can have another
+number for the first.
 
 ## What players do
 

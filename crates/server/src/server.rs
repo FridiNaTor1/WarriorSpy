@@ -10,6 +10,7 @@ use crate::core::signin::SignIn;
 use crate::core::store::{Db, DeviceId, Store};
 use crate::core::versions::Restart;
 use crate::core::{clock, keyfile, logging, notify, random};
+use crate::services::account::Names;
 use crate::services::directory::{self, Directory};
 use crate::services::hub::Hub;
 use crate::services::negotiation::Negotiator;
@@ -121,6 +122,7 @@ pub struct Shared {
     pub gate: Arc<Gate>,
     pub connections: Connections,
     pub restart: Arc<Restart>,
+    pub names: Names,
     pub places: Places,
     /// The content server that tickets are given for.
     pub content: Option<content::Settings>,
@@ -128,11 +130,11 @@ pub struct Shared {
     pub friend_ops: Mutex<Buckets<i64>>,
     /// Requests of [`crate::services::activity`].
     pub activity_ops: Mutex<Buckets<i64>>,
-    /// Cross-save requests.
-    pub cloud_window: Mutex<Window<i64>>,
+    /// Cross-save requests; with the title when it has a limit of its own.
+    pub cloud_window: Mutex<Window<(i64, Option<String>)>>,
     pub cloud_places: Arc<Semaphore>,
     /// Results handed in for the leaderboards, and requests to read them.
-    pub board_window: Mutex<Window<i64>>,
+    pub board_window: Mutex<Window<(i64, Option<String>)>>,
     pub board_reads: Mutex<Buckets<i64>>,
     /// The accounts and addresses of the running transfers.
     pub cloud_active: Mutex<Vec<(i64, Ipv4Addr)>>,
@@ -529,6 +531,9 @@ async fn start(
                 log::info!("leaderboards of {}: {changed} ratings changed with the configuration", title.name);
             }
         }
+        for (board, rule) in title.scores.iter() {
+            store.order_scores(&title.name, board, rule)?;
+        }
     }
     let secret = keyfile::load(Path::new(server.text("key", "account.key")))?;
     let metrics = Arc::new(Metrics::default());
@@ -571,6 +576,7 @@ async fn start(
         cloud_active: Mutex::default(),
         board_window: Mutex::new(Window::new(3600)),
         board_reads: Mutex::new(Buckets::new(limits.board_reads, limits.board_reads * 10)),
+        names: web.as_ref().map_or_else(Names::default, |web| web.names),
         web_sessions: web.as_ref().map_or((7 * 86_400, 86_400), |web| (web.lifetime, web.idle)),
         titles,
         limits,

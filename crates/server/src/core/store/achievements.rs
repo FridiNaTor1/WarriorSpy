@@ -174,8 +174,28 @@ mod tests {
 
     static ABOUT: About = About {
         achievements: &[
-            Achievement { number: 3, id: "a", title: "", text: "", hidden: false, goal: 1, parts: 0, picture: b"" },
-            Achievement { number: 7, id: "b", title: "", text: "", hidden: false, goal: 9, parts: 2, picture: b"" },
+            Achievement {
+                number: 3,
+                id: "a",
+                title: "",
+                text: "",
+                grade: None,
+                hidden: false,
+                goal: 1,
+                parts: 0,
+                picture: b"",
+            },
+            Achievement {
+                number: 7,
+                id: "b",
+                title: "",
+                text: "",
+                grade: None,
+                hidden: false,
+                goal: 9,
+                parts: 2,
+                picture: b"",
+            },
         ],
         ..About::NOTHING
     };

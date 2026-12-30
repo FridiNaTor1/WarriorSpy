@@ -61,6 +61,14 @@ pub mod op {
     pub const AVATAR: u8 = 18;
     /// A ticket for the content server, for a room the player is in.
     pub const CONTENT: u8 = 19;
+    /// Cross-save: what is there for several titles, with the games' descriptions.
+    pub const CLOUD_LIST: u8 = 20;
+    /// Score boards: hand in a score.
+    pub const SCORE: u8 = 21;
+    /// Score boards: read lines of a board.
+    pub const SCORES: u8 = 22;
+    /// Another password or name for the account, or its end.
+    pub const MANAGE: u8 = 23;
     /// The first operation a title's module may define.
     pub const MODULE: u8 = 128;
 }
@@ -89,6 +97,8 @@ pub enum Status {
     Implausible = 11,
     /// A result of a board or content that the server's configuration does not list, or not yet: keep it for later.
     NotCounted = 12,
+    /// Another cross-save is there than the one that was to be replaced; its fields follow.
+    Changed = 13,
 }
 
 /// Adds one field (a length byte and at most 255 bytes) to a request or reply.

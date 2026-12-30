@@ -5,7 +5,7 @@
 //   content_tool need TICKET ID INTO           [options]         ends when the pack is there
 //     --direct FOLDER NAME: a host with this file beside it, reached over a slow connection of the game's own
 //   content_tool echo PORT / play HOST PORT SECONDS              a game-like stream (UDP, 60 packets a second)
-// options: --greedy  --down N  --up N  --index FILE  --seconds N
+// options: --greedy  --gentle-after SECONDS (greedy until then)  --down N  --up N  --index FILE  --seconds N
 // TICKET is a file: "host port key(hex) ticket(hex) seconds", read anew for each ticket. "-": no server.
 #include "../content.h"
 #include "../gentle.h"
@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <deque>
 #include <fstream>
 #include <iostream>
 #include <map>
@@ -20,6 +21,7 @@
 #include <thread>
 #ifndef _WIN32
 #include <arpa/inet.h>
+#include <csignal>
 #include <poll.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
@@ -257,27 +259,53 @@ static void direct(const fs::path& folder) {
 #endif
 }
 
-/// A line of `capacity` bytes a second and a way of 30 ms, in numbers only.
+/// What a line in Europe did by itself, without any load: ms above its least time, every 0.23 s.
+static const int uneven[] = {
+    56, 6, 21, 7, 44, 62, 17, 37, 9, 6, 34, 29, 37, 49, 10, 37, 0, 34, 24, 25, 2, 10, 17, 7, 4, 32, 24, 27, 27, 27,
+    1, 24, 16, 4, 10, 49, 5, 3, 23, 30, 6, 11, 28, 31, 10, 19, 12, 14, 4, 11, 22, 18, 29, 72, 15, 34, 9, 15, 11, 22,
+    16, 1, 30, 37, 22, 4, 22, 37, 37, 37, 37, 37, 37, 37, 42, 31, 38, 42, 32, 30, 44, 37, 42, 33, 29, 44, 37, 38,
+    34, 33, 49, 37, 37, 32, 42, 33, 26, 14, 23, 7, 12, 26, 59, 2, 82, 24, 50, 19, 55};
+
+/// A line in numbers only, for a minute: `capacity` bytes a second, a queue of 0.2 s and a way of 30 ms, or the uneven one.
 static void gentle() {
-    for (const double capacity : {150e3, 1.5e6, 12e6, 100e6}) {
-        Gentle speed;
-        double queue = 0, waited = 0, through = 0;
-        double seen[2]{};
-        for (int i = 0; i < 600; ++i) {  // a minute
-            const double sent = speed.rate() * 0.1, room = capacity * 0.1;
-            const double used = std::min(sent + queue, room);
-            queue = queue + sent - used;
-            speed.update(seen[0], used / 0.1);  // it learns of the queue later
-            seen[0] = seen[1];
-            seen[1] = queue / capacity;
-            if (i >= 200) {
-                waited = std::max(waited, queue / capacity);
-                through += used;
+    for (const bool real : {false, true}) {
+        for (const double capacity : {150e3, 1.5e6, 12e6}) {
+            double used = 0, most = 0, late = 0;
+            const int runs = 6;
+            for (int run = 0; run < runs; ++run) {
+                Gentle speed;
+                Delay delay;
+                struct Later {
+                    double at, value;
+                };
+                std::deque<Later> pings, told;  // when they are back, when they are heard
+                std::vector<double> queues;
+                double rate = speed.rate(), queue = 0, back = 0, came = 0;
+                for (int i = 0; i < 6000; ++i) {
+                    const double now = i * 0.01;
+                    const double way = real ? 0.103 + uneven[(size_t(now / 0.23) + size_t(run) * 17) % std::size(uneven)] / 1e3 : 0.03;
+                    for (; !told.empty() && told.front().at <= now; told.pop_front()) rate = told.front().value;
+                    const double went = std::min(queue + rate * 0.01, capacity * 0.01);
+                    queue = std::min(queue + rate * 0.01 - went, capacity * 0.2);
+                    came += went;
+                    used += went;
+                    if (now > 3) queues.push_back(queue / capacity);
+                    if (i % 3 == 0) pings.push_back({back = std::max(back, now + way + queue / capacity), now});
+                    for (; !pings.empty() && pings.front().at <= now; pings.pop_front()) delay.sample(now - pings.front().value);
+                    if (i % 10 != 9) continue;
+                    if (const auto one = delay.take(0)) speed.update(*one, came * 10);
+                    came = 0;
+                    told.push_back({now + 0.02 + way / 2, speed.rate()});
+                }
+                std::sort(queues.begin(), queues.end());
+                late += queues[queues.size() * 95 / 100] / runs;
+                most = std::max(most, queues[queues.size() / 2]);
             }
+            const double share = used / (capacity * 60 * runs);
+            std::printf("gentle at %.0f kB/s%s: %.0f %% used, a packet waits %.0f ms, 95 %% less than %.0f ms\n", capacity / 1000,
+                        real ? ", uneven" : "", share * 100, most * 1000, late * 1000);
+            CHECK(share > (real ? 0.8 : 0.9) && most < 0.02 && late < 0.08);
         }
-        std::printf("gentle at %.0f kB/s: %.0f %% used, a packet waits %.0f ms at most\n", capacity / 1000,
-                    through / (capacity * 40) * 100, waited * 1000);
-        CHECK(through > capacity * 40 * 0.8 && waited < 0.07);
     }
 }
 
@@ -310,7 +338,9 @@ static int play(const char* host, int port, double time) {
     const auto start = Clock::now();
     auto next = start;
     uint32_t sent = 0;
-    while (seconds(Clock::now() - start) < time + 1) {
+    static std::atomic<bool> over = false;  // SIGTERM: says what it has seen until now
+    std::signal(SIGTERM, [](int) { over = true; });
+    while (seconds(Clock::now() - start) < time + 1 && !over) {
         const auto now = Clock::now();
         if (now >= next && seconds(now - start) < time) {
             char bytes[200]{};
@@ -340,13 +370,16 @@ int main(int argc, char** argv) try {
     std::vector<std::string> arguments;
     Limits limits;
     Options options;
-    double most = 600;
+    double most = 600, after = 0;
     std::string directFolder, directName;
     for (int i = 1; i < argc; ++i) {
         const std::string one = argv[i];
         auto value = [&] { return i + 1 < argc ? argv[++i] : throw std::invalid_argument(one); };
         if (one == "--greedy") limits.gentle = false;
-        else if (one == "--down") limits.down = std::stoull(value());
+        else if (one == "--gentle-after") {
+            limits.gentle = false;
+            after = std::stod(value());
+        } else if (one == "--down") limits.down = std::stoull(value());
         else if (one == "--up") limits.up = std::stoull(value());
         else if (one == "--index") options.index = value();
         else if (one == "--direct") {
@@ -423,6 +456,11 @@ int main(int argc, char** argv) try {
         const auto state = source.progress(id).state;
         const double time = seconds(Clock::now() - start);
         const bool over = state == State::Done || state == State::Failed || time > most;
+        if (after > 0 && time > after) {
+            after = 0;
+            limits.gentle = true;
+            source.limit(limits);
+        }
         if (i % 50 == 0 || over) say(id);
         if (!over) continue;
         double cpu = 0;

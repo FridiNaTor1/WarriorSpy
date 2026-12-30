@@ -20,6 +20,11 @@ impl TitleModule for Generic {
             release_file: String::new(),
             newest_only: false,
             outdated_news: "This version of the game is too old for WarriorSpy. Update the game to play online.".into(),
+            cloud_bytes: None,
+            cloud_ops: None,
+            board_results: None,
+            score_boards: "",
+            website: true,
         }
     }
 }

@@ -7,7 +7,7 @@ use super::{Page, Site, no_page};
 use crate::core::store::{Audience, Store};
 use crate::services::activity;
 use crate::titles::Title;
-use crate::titles::about::{Achievement, OpenGame};
+use crate::titles::about::{Achievement, Grade, OpenGame};
 use crate::{Result, lock};
 use std::collections::HashMap;
 use std::fmt::Write;
@@ -83,7 +83,7 @@ fn place(game: &OpenGame) -> String {
 impl Site {
     /// The titles that these accounts are for: those of the site.
     pub(super) fn titles(&self) -> impl Iterator<Item = &Arc<Title>> {
-        self.shared.titles.iter().filter(|title| title.realm == self.realm)
+        self.shared.titles.iter().filter(|title| title.realm == self.realm && title.website)
     }
 
     fn title(&self, slug: &str) -> Option<&Arc<Title>> {
@@ -431,8 +431,9 @@ pub fn achievement(title: &Title, one: &Achievement, earned: bool, more: &str) -
     } else {
         format!("/games/{}/{}.png?v={}", quote(&title.about.slug), quote(one.id), title.about.pictures)
     };
+    let grade = one.grade.filter(|_| !secret).map_or("", Grade::badge);
     format!(
-        r#"<li class="{}"><img src="{picture}" alt="" width="72" height="72" loading="lazy"><div><b>{}</b><p>{}</p>{more}</div></li>
+        r#"<li class="{}"><img src="{picture}" alt="" width="72" height="72" loading="lazy"><div><b>{}</b>{grade}<p>{}</p>{more}</div></li>
 "#,
         if earned { "earned" } else { "open" },
         escape(name),

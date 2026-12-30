@@ -9,7 +9,7 @@ use crate::core::store::device_id;
 use crate::core::versions::{Judged, Verdict, Version};
 use crate::core::{clock, logging, random, rules};
 use crate::server::Shared;
-use crate::services::{activity, boards, cloud, content};
+use crate::services::{account, activity, boards, cloud, content, scores};
 use crate::titles::{Access, Call, Title};
 use crate::{Error, Result, lock};
 use std::io;
@@ -104,7 +104,7 @@ pub fn title<'a>(shared: &'a Shared, name: &[u8], uses: impl Fn(&Title) -> bool)
 }
 
 /// A name and password of a request, when a game can have sent them.
-fn password<'a>(nick: &'a [u8], password: &'a [u8]) -> Option<(&'a str, &'a [u8])> {
+pub(super) fn password<'a>(nick: &'a [u8], password: &'a [u8]) -> Option<(&'a str, &'a [u8])> {
     let nick = std::str::from_utf8(nick).ok().filter(|nick| rules::is_game_nick(nick))?;
     rules::is_game_password(password).then_some((nick, password))
 }
@@ -147,6 +147,10 @@ async fn answer(shared: &Arc<Shared>, ip: Ipv4Addr, request: &[u8]) -> std::resu
         op::END_KEY => return end_key(shared, &fields).await,
         op::WHERE => return places(shared, &fields),
         op::BOARD_RESULT | op::BOARD_READ => return boards::answer(shared, ip, op, &fields).await,
+        op::CLOUD_LIST => return cloud::list(shared, ip, &fields).await,
+        op::SCORE => return scores::hand_in(shared, ip, &fields).await,
+        op::SCORES => return scores::read(shared, ip, &fields).await,
+        op::MANAGE => return account::manage(shared, ip, &fields).await,
         op::CONTENT => return content::answer(shared, ip, &fields).await,
         op::PLAYING..=op::AVATAR => return activity::answer(shared, ip, op, &fields).await,
         _ => return refuse(Status::BadRequest),

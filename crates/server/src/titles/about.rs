@@ -89,6 +89,28 @@ fn word_crc(word: &str) -> u32 {
     !word.bytes().fold(!0, add)
 }
 
+/// The grades of trophies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Grade {
+    Bronze,
+    Silver,
+    Gold,
+    /// For all the others.
+    Platinum,
+}
+
+impl Grade {
+    /// It on a page, beside the name.
+    pub const fn badge(self) -> &'static str {
+        match self {
+            Self::Bronze => r#" <span class="grade bronze">Bronze</span>"#,
+            Self::Silver => r#" <span class="grade silver">Silver</span>"#,
+            Self::Gold => r#" <span class="grade gold">Gold</span>"#,
+            Self::Platinum => r#" <span class="grade platinum">Platinum</span>"#,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct Achievement {
     /// The number in the game's records.
@@ -97,6 +119,8 @@ pub struct Achievement {
     pub id: &'static str,
     pub title: &'static str,
     pub text: &'static str,
+    /// What it is worth, in games that say so.
+    pub grade: Option<Grade>,
     /// Nobody who has not earned it reads what it is.
     pub hidden: bool,
     /// The progress that completes it.

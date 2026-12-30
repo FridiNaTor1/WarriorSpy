@@ -15,18 +15,22 @@ mod devices;
 mod friends;
 mod names;
 mod order;
+mod own;
 mod played;
 pub mod schema;
+mod scores;
 
 pub use accounts::{Account, WebSession};
 pub use achievements::Audience;
 pub use admin::{AdminEntry, DEFAULT_NEWS};
 pub use boards::{Contradiction, Digest, Kept, Line, Mark, Missing, NewResult, Size, View};
-pub use cloud::{CloudInfo, pack, unpack};
+pub use cloud::{CloudInfo, Replaces, pack, unpack};
 pub use devices::{Device, DeviceId, device_id};
 pub use friends::{Invite, MAX_FRIENDS, Relation, RequestResult};
 pub use names::Renamed;
+pub use own::is_deleted;
 pub use played::Record;
+pub use scores::{Handed, NewScore, Score};
 
 use crate::core::metrics::Counter;
 use crate::{Error, Result};

@@ -14,6 +14,7 @@ pub mod password;
 pub mod places;
 pub mod random;
 pub mod rules;
+pub mod scores;
 pub mod signin;
 pub mod store;
 pub mod versions;

@@ -1,0 +1,2 @@
+cup.png  A plain cup, drawn for WarriorSpy and under its licence (MIT). The games' own pictures of their trophies are not
+         here: SafeHouse shows them from the player's copy of the game.

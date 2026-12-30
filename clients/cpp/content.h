@@ -118,7 +118,8 @@ struct Progress {
 
 struct Limits {
     uint64_t down = 0, up = 0;  // bytes a second; 0: none
-    /// Gives way as soon as packets of others on the same line would have to wait (25 ms).
+    /// Holds back so that packets of others on the same line hardly wait (about 25 ms). Turn it off while nobody plays, for
+    /// example while guests wait for the map: that is faster. `limit` can be called at any time, with a transfer running.
     bool gentle = true;
 };
 

@@ -1,0 +1,4 @@
+These 36 pictures are the trophies of Sly 2 in The Sly Collection, made smaller. They, and the trophies' names and texts in
+`src/titles/collection.rs`, are not free and not under this project's licence: they belong to the owners of the Sly
+Cooper games, who have given no licence for them and have nothing to do with this project. They are here at the wish of
+this project's owner.

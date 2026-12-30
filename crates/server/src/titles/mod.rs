@@ -7,13 +7,16 @@
 //! module: a type that implements [`TitleModule`] and one line in [`MODULES`].
 
 pub mod about;
+pub mod collection;
 pub mod fsw;
 pub mod generic;
 pub mod rerun;
+pub mod safehouse;
 
 use crate::core::boards::Boards;
 use crate::core::ini::{Ini, Section};
 use crate::core::random;
+use crate::core::scores::Scores;
 use crate::core::store::{Account, Store};
 use crate::core::versions::{Gate, Judged, NewestOnly, Version};
 use crate::services::content::Offers;
@@ -35,6 +38,11 @@ type Make = fn() -> Arc<dyn TitleModule>;
 const MODULES: &[(&str, &[&str], Make)] = &[
     ("generic", &[], || Arc::new(generic::Generic)),
     ("rerun", &["rerun"], || Arc::new(rerun::ReRun)),
+    ("sly1", &["sly1"], || Arc::new(safehouse::SLY1)),
+    ("sly2", &["sly2"], || Arc::new(safehouse::SLY2)),
+    ("sly3", &["sly3"], || Arc::new(safehouse::SLY3)),
+    ("hackpack", &["hackpack"], || Arc::new(safehouse::PACK)),
+    ("sly4", &["sly4"], || Arc::new(safehouse::SLY4)),
     ("fsw", &[fsw::PAL], || Arc::new(fsw::FullSpectrumWarrior)),
     ("fswth", &[fsw::TEN_HAMMERS], || Arc::new(fsw::TenHammers)),
 ];
@@ -106,6 +114,14 @@ pub struct Defaults {
     pub newest_only: bool,
     /// The news for builds from before the version check while they may not sign in.
     pub outdated_news: String,
+    /// [`Title::cloud_bytes`], [`Title::cloud_ops`] and [`Title::board_results`].
+    pub cloud_bytes: Option<u64>,
+    pub cloud_ops: Option<u64>,
+    pub board_results: Option<u64>,
+    /// The boards with names, as `score_boards` in the configuration.
+    pub score_boards: &'static str,
+    /// Whether the website shows the title.
+    pub website: bool,
 }
 
 /// An operation of a title's module on the account channel ([`op::MODULE`] and above).
@@ -271,6 +287,10 @@ pub struct Title {
     pub outdated_news: String,
     /// Cross-save cap of this title instead of `[limits] cloud_bytes`.
     pub cloud_bytes: Option<u64>,
+    /// Cross-save requests an hour, and results and scores handed in an hour, of one account for this title alone,
+    /// instead of what `[limits]` gives all titles together.
+    pub cloud_ops: Option<u64>,
+    pub board_results: Option<u64>,
     pub relay_sessions_per_ip: Option<u64>,
     /// Bytes and datagrams a second per player over the relay, instead of those in `[limits]`.
     pub relay_rate: Option<u64>,
@@ -283,6 +303,10 @@ pub struct Title {
     pub region: String,
     /// The leaderboards, when the title describes some.
     pub boards: Option<Boards>,
+    /// The boards with names; often none.
+    pub scores: Scores,
+    /// Whether the website shows the title.
+    pub website: bool,
     /// What people read about it.
     pub about: Texts,
     pub module: Arc<dyn TitleModule>,
@@ -481,8 +505,14 @@ impl Titles {
                 .get("cloud_bytes")
                 .map(|_| own.number("cloud_bytes", 0))
                 .transpose()?
-                .map(|n| n.max(0) as u64),
+                .map(|n| n.max(0) as u64)
+                .or(defaults.cloud_bytes),
+            cloud_ops: whole("cloud_ops")?.or(defaults.cloud_ops),
+            board_results: whole("board_results")?.or(defaults.board_results),
             boards: Boards::read(own)?,
+            scores: Scores::parse(own.text("score_boards", defaults.score_boards))
+                .map_err(|part| wrong(format!("score_boards: {part}: not understood")))?,
+            website: own.boolean("website", defaults.website)?,
             about,
             module,
         };

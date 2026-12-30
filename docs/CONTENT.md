@@ -48,10 +48,18 @@ fetch from it. Both are not wanted here.
 - Players share the server's speed (`total_up`, `total_down`) in turns, so everybody who fetches gets the same; an account
   has a limit of its own.
 - **The game comes first on the player's own line.** Downloads fill the queue in front of the slowest part of a line,
-  and the game's packets wait in it. The client measures that wait 20 to 40 times a second and keeps it at about 25 ms,
+  and the game's packets wait in it. The client measures that wait 20 to 40 times a second and holds back when it gets longer,
   for up- and downloads; the server then sends at the speed that the client names. This is on by default (`gentle`);
-  fixed limits can be set as well. Two bulk loads that both give way share a line badly, and one that does not (a
-  browser's) pushes this one down to 48 KiB/s.
+  fixed limits can be set as well.
+- A real line gets longer and shorter by tens of ms with no load at all, and others fill it, too. So a long wait alone does
+  not count: the client lowers its speed for about a second. If the wait gets shorter, the queue was its own, and it stays
+  slower; if not, that is how the line is now, and it goes back up. Beside a download that takes all it can (a browser's)
+  it so keeps a part of the line instead of giving up all of it.
+- **While nobody plays, a game should turn `gentle` off**: guests who wait for the map before the level, a host in the
+  lobby. `source.limit({0, 0, false})`, and `source.limit({})` when the level begins; both count at once, also in
+  the middle of a pack; the queue that is there then is gone after 0.6 s at 5 Mbit/s, 2.5 s at 1 Mbit/s. When some
+  already play and others still load, each player's own game decides for its own line; the host's line carries the game of
+  all, so a host with players in the level stays gentle.
 - On a line that loses packets TCP itself is slow. The installer loads Linux's BBR (the module `tcp_bbr`) if the machine
   has it, which bears lost packets much better than the usual method. The program asks for it on its own connections
   only; the machine's settings and its other services stay as they are.
@@ -283,20 +291,39 @@ MB of memory.
 | Line | | Used | half | 95 % |
 |---|---|---:|---:|---:|
 | 50 Mbit/s down, 10 up, 30 ms | the game alone | | 30 | 33 |
-| | download, `gentle` | 80 % | 35 | 64 |
+| | download, `gentle` | 81 % | 38 | 72 |
 | | download, not gentle | 93 % | 199 | 233 |
-| | upload, `gentle` | 88 % | 54 | 83 |
-| | upload, not gentle | 94 % | 204 | 238 |
+| | upload, `gentle` | 88 % | 50 | 99 |
+| | upload, not gentle | 94 % | 213 | 240 |
 | 2 Mbit/s down, 1 up, 80 ms, 1 % lost | the game alone | | 83 | 83 |
-| | download, `gentle` | 47 % | 83 | 92 |
-| | download, not gentle | 67 % | 90 | 188 |
-| | upload, `gentle` | 71 % | 90 | 122 |
-| | upload, not gentle | 85 % | 157 | 232 |
-| 30 Mbit/s, 40 ms, 2 % lost | download, `gentle` | 4 % | 40 | 40 |
-| | download, not gentle | 6 % | 40 | 41 |
+| | download, `gentle` | 63 % | 85 | 93 |
+| | download, not gentle | 71 % | 88 | 156 |
+| | upload, `gentle` | 75 % | 102 | 144 |
+| | upload, not gentle | 82 % | 251 | 316 |
+| 30 Mbit/s, 40 ms, 2 % lost | download, `gentle` | 5 % | 40 | 40 |
+| | download, not gentle | 6 % | 40 | 40 |
 
-The last line shows what loss does to TCP: 8 MB took 54 s, 34 s when not gentle. Most Wi-Fi repairs its losses itself,
+The last line shows what loss does to TCP: 8 MB took 39 s, 34 s when not gentle. Most Wi-Fi repairs its losses itself,
 but on a line that really loses 2 % of all packets a map of 300 MB takes half an hour with Cubic.
+
+**A line that is uneven by itself** (`tools/contentload.py TOOLS FOLDER uneven`): about 104 ms there and back, and on top of
+it what a real line in Europe did without any load, 0 to 82 ms, played back; 20 MB, or 25 s of it. "Both" is a host and a
+guest in one home at the same time, one up, one down. The middle of five runs or more; "not gentle" is one or two runs.
+
+| Line | | not gentle, KB/s | half | 95 % | `gentle`, KB/s | half | 95 % |
+|---|---|---:|---:|---:|---:|---:|---:|
+| 20 Mbit/s (alone: 133, 184) | download | 1500 to 2100 | 160 | 322 | 1610 | 139 | 188 |
+| | upload | 1800 | 146 | 328 | 1690 | 144 | 229 |
+| | both | 1240 | 266 | 318 | 1210 | 150 | 258 |
+| 5 Mbit/s (alone: 135, 183) | download | 545 | 301 | 356 | 493 | 146 | 193 |
+| | upload | 540 | 300 | 356 | 499 | 156 | 228 |
+| | both | 472 | 249 | 301 | 346 | 163 | 255 |
+| 1 Mbit/s (alone: 135, 196) | download | 94 | 328 | 390 | 84 | 158 | 250 |
+| | upload | 94 | 335 | 383 | 83 | 193 | 294 |
+| | both | 73 | 290 | 340 | 73 | 188 | 283 |
+
+So the game still notices a download on a slow line: at 1 Mbit/s a single packet of the download takes 12 ms. Where that
+matters, a fixed limit (`Limits`) below the line's speed helps more than `gentle` can.
 
 The server killed twice in the middle of 100 MB: 21 s instead of 19, and the file is the same. A disk that something else
 fills meanwhile: the offer is refused as "full", what is here stays, and it goes on when there is room.
